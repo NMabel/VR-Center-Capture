@@ -1,0 +1,13 @@
+/bin/
+/obj/
+/.vs/
+/.vscode/
+/.test-output/
+*.user
+*.suo
+*.log
+*.exe
+*.dll
+*.pdb
+settings.json
+selftest.txt
