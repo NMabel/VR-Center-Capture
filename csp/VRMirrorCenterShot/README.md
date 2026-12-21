@@ -32,6 +32,8 @@ size to retry.
 
 ## Remote camera controls
 
+The v0.4.0 camera reports its measured FPS in hundredths in the shot header reserved2 field. Older modules still render but omit the camera FPS readout. VMT GPU time covers the desktop renderer only.
+
 Keep the app active. VR Mirror Tools takes over the spectator enable switch,
 FOV, frame cap and original lighting while connected. Assetto Corsa and Auto
 request a camera. Raw eyes, compositor and window capture release it.

@@ -54,5 +54,33 @@ namespace VRMirrorTools
             if (rig.P == Vector3.Zero && rig.Q == Quaternion.Identity) return parent;
             return Pose.Mul(parent, rig);
         }
+        // The same focus plane and eye transform as the compositor pixel shader.
+        // A convex frustum contains the entire image if it contains its four corners.
+        internal static float SafeScale(Pose eyeFromOutput, EyeIntrinsics intr, float tanH, float aspect, float distance)
+        {
+            bool Fits(float scale)
+            {
+                float dx = (intr.Right - intr.Left) * 0.021f;
+                float dy = (intr.Up + intr.Down) * 0.021f;
+                for (int i = 0; i < 4; i++)
+                {
+                    float x = ((i & 1) == 0 ? -1 : 1) * tanH * scale;
+                    float y = ((i & 2) == 0 ? -1 : 1) * tanH * scale / aspect;
+                    var p = eyeFromOutput.Apply(new Vector3(x, y, -1) * distance);
+                    float z = -p.Z;
+                    if (z <= 0 || p.X < (intr.Left + dx) * z || p.X > (intr.Right - dx) * z ||
+                        p.Y < (-intr.Down + dy) * z || p.Y > (intr.Up - dy) * z) return false;
+                }
+                return true;
+            }
+            if (Fits(1)) return 1;
+            float lo = 0.70f, hi = 1;
+            for (int i = 0; i < 9; i++)
+            {
+                float mid = (lo + hi) / 2;
+                if (Fits(mid)) lo = mid; else hi = mid;
+            }
+            return lo;
+        }
     }
 }

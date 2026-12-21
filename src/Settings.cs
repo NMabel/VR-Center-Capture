@@ -16,7 +16,7 @@ namespace VRMirrorTools
 
     public enum CaptureSource { Auto, Window, AssettoCorsa, RawEyes, Compositor }
 
-    public class Settings
+    public partial class Settings
     {
         // ---- Smoothing ----
         public bool SmoothingEnabled { get; set; } = true;
@@ -157,6 +157,12 @@ namespace VRMirrorTools
             s.OutputFovDeg = Math.Clamp(s.OutputFovDeg, 50, 140);
             s.OutputWidth = Math.Clamp(s.OutputWidth, 320, 7680);
             s.OutputHeight = Math.Clamp(s.OutputHeight, 240, 4320);
+            s.RotationSmoothing = Math.Clamp(s.RotationSmoothing,0,100);
+            s.PositionSmoothing = Math.Clamp(s.PositionSmoothing,0,100);
+            s.Responsiveness = Math.Clamp(s.Responsiveness,0,100);
+            s.MaxDeviationDeg = Math.Clamp(s.MaxDeviationDeg,1,30);
+            s.OutputFpsCap = Math.Clamp(s.OutputFpsCap,15,144);
+            s.SeamFeather = Math.Clamp(s.SeamFeather,0,100);
             s.HorizonLock = Math.Clamp(s.HorizonLock, 0, 100);
             s.LevelTrimDeg = Math.Clamp(s.LevelTrimDeg, -180, 180);
             s.WindowZoom = Math.Clamp(s.WindowZoom, 100, 400);

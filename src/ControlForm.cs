@@ -18,61 +18,419 @@ namespace VRMirrorTools
         public readonly Label ReadoutLabel = new Label { AutoSize = true, Font = new Font("Consolas", 9f) };
         readonly ComboBox _source = Choices("Auto (CSP, game, then VR)", "Game / app window (real render)",
             "Assetto Corsa (CSP center camera)", "VR view (raw eyes)", "OpenVR compositor (with overlays)");
-        readonly ComboBox _windows = Choices();
-        readonly Button _capture = new Button { Text = "Start", AutoSize = true };
-        GroupBox _camera, _mask;
-        readonly CheckBox _advanced = new CheckBox { Text = "Show advanced settings", AutoSize = true };
-        readonly Label _remote = new Label { AutoSize = true, MaximumSize = new Size(450, 0) };
-        bool _autoCamera;
-        GroupBox _windowOptions, _view, _motion, _rig, _gameDepth;
-        Button _reacquire, _attachGame;
-        CheckBox _chkRawHook, _chkBorderless, _chkVsync, _chkTop, _chkGameAuto;
-        TextBox _txtGameProcess;
-        NumericUpDown _numW, _numH;
-        Action _refreshNudges;
-        bool _building = true;
+        readonly TabControl tabs = new() { Dock = DockStyle.Fill, Padding = new Point(18, 7) };
+        readonly FlowLayoutPanel camera, output, advanced, diagnostics;
+        readonly Label metrics = new() { AutoSize = true, ForeColor = Color.FromArgb(13, 99, 105) };
+        readonly Label remote = Note("");
+        readonly CheckBox overlay = new() { Text = "Show live statistics over OUTPUT", AutoSize = true };
+        internal bool ShowOverlay => overlay.Checked;
+        internal string Metrics { set { metrics.Text = value; } }
+        internal string Details { set { details.Text = value; } }
+        readonly Label details = Note("");
+        bool acActive, depth, syncing;
+        NumericUpDown width, height;
+        double aspect;
+        CheckBox borderless;
+        ComboBox windows;
+        Button capture;
         WindowTarget _selection;
+        Action refreshNudges;
+        static readonly Color Ink = Color.FromArgb(29, 47, 69);
+        static readonly Color Sea = Color.FromArgb(14, 98, 106);
 
-        static ComboBox Choices(params string[] values)
+        static ComboBox Choices(params string[] items)
         {
-            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 310 };
-            c.Items.AddRange(values);
+            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 312, DropDownWidth = 350 };
+            c.Items.AddRange(items);
             return c;
         }
-
+        static Button Btn(string text, Action click)
+        {
+            var b = new Button
+            {
+                Text = text,
+                AutoSize = true,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Sea,
+                BackColor = Color.White,
+                Padding = new Padding(4, 2, 4, 2),
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderColor = Color.FromArgb(183, 202, 211);
+            b.Click += (_, _) => click();
+            return b;
+        }
+        static CheckBox Toggle(string text, bool value, Action<bool> setter)
+        {
+            var c = new CheckBox { Text = text, AutoSize = true, Checked = value };
+            c.CheckedChanged += (_, _) => setter(c.Checked);
+            return c;
+        }
         static FlowLayoutPanel Row(params Control[] controls)
         {
             var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
             row.Controls.AddRange(controls);
             return row;
         }
-
-        static Label Note(string text) => new Label { Text = text, AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = SystemColors.GrayText };
-
-        public ControlForm(Settings s, OutputForm output)
+        static Label Note(string text) => new Label
         {
-            S = s; _out = output;
-            Text = "VR Mirror Tools - Controls";
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Font = new Font("Segoe UI", 9f);
-            ClientSize = new Size(570, Math.Min(890, Screen.PrimaryScreen.WorkingArea.Height - 100));
-            MinimumSize = new Size(520, 400);
-            StartPosition = FormStartPosition.Manual;
-            var area = Screen.PrimaryScreen.WorkingArea;
-            Location = new Point(Math.Max(area.Left, area.Right - Width - 35), area.Top + 30);
-
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            Text = text,
+            AutoSize = true,
+            MaximumSize = new Size(478, 0),
+            UseMnemonic = false,
+            ForeColor = Color.FromArgb(68, 86, 104)
+        };
+        FlowLayoutPanel Page(string name)
+        {
+            var page = new TabPage(name) { AutoScroll = true, BackColor = Color.FromArgb(244, 247, 250) };
             var flow = new FlowLayoutPanel
             {
-                FlowDirection = FlowDirection.TopDown, WrapContents = false,
-                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8)
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false,
+                FlowDirection = FlowDirection.TopDown,
+                Padding = new Padding(10)
             };
-            scroll.Controls.Add(flow);
-            Controls.Add(scroll);
-            BuildSource(flow);
-            _camera = Group(flow, "Assetto Corsa · spectator camera");
-            var ac = (TableLayoutPanel)_camera.Controls[0];
-            AddFull(ac, _remote);
+            page.Controls.Add(flow);
+            tabs.TabPages.Add(page);
+            return flow;
+        }
+        static TableLayoutPanel Section(FlowLayoutPanel flow, string title)
+        {
+            var t = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.White,
+                Padding = new Padding(12),
+                Margin = new Padding(3, 3, 3, 9),
+                ColumnCount = 3
+            };
+            foreach (var n in new[] { 152, 270, 74 }) t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, n));
+            AddFull(t, new Label { Text = title, AutoSize = true, Font = new Font("Segoe UI Semibold", 11), ForeColor = Sea });
+            flow.Controls.Add(t);
+            return t;
+        }
+
+        public ControlForm(Settings s, OutputForm outputForm)
+        {
+            S = s; _out = outputForm;
+            Text = "VR Mirror Tools   /   0.4.0";
+            Font = new Font("Segoe UI", 9.5f);
+            ForeColor = Ink;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            MinimumSize = new Size(590, 450);
+            var area = Screen.PrimaryScreen.WorkingArea;
+            ClientSize = new Size(594, Math.Min(850, area.Height - 90));
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(Math.Max(area.Left, area.Right - Width - 35), area.Top + 28);
+            var header = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                WrapContents = false,
+                FlowDirection = FlowDirection.TopDown,
+                Padding = new Padding(16, 10, 12, 12),
+                BackColor = Ink,
+                ForeColor = Color.White
+            };
+            var title = new Label { Text = "VR Mirror Tools", Font = new Font("Segoe UI Semibold", 14), AutoSize = true, Width = 170 };
+            _source.SelectedIndex = (int)S.Source;
+            _source.Width = 318;
+            _source.SelectionChangeCommitted += (_, _) =>
+            {
+                var selected = (CaptureSource)_source.SelectedIndex;
+                if ((selected == CaptureSource.Compositor || selected == CaptureSource.Auto && !S.RawEyeHookMode)
+                    && MessageBox.Show(this, "The compositor may show private dashboards and notifications. Continue?",
+                        "Change capture", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                { _source.SelectedIndex = (int)S.Source; return; }
+                SetSource(selected);
+            };
+            header.Controls.Add(Row(title, _source));
+            header.Controls.Add(StatusLabel);
+            metrics.ForeColor = Color.FromArgb(144, 226, 221);
+            header.Controls.Add(metrics);
+            Controls.Add(tabs); Controls.Add(header);
+            camera = Page("Camera"); output = Page("Output"); advanced = Page("Advanced"); diagnostics = Page("Diagnostics");
+            ReadoutLabel.Font = new Font("Consolas", 8.5f);
+            var info = Section(diagnostics, "Live statistics");
+            AddFull(info, details); AddFull(info, ReadoutLabel); AddFull(info, overlay);
+            AddFull(info, Note("The overlay can appear in recordings. GPU time measures VMT drawing only."));
+            AddFull(info, Btn("Reconnect capture", () =>
+            {
+                if (S.WindowMode) { if (_selection != null) OnCaptureChange?.Invoke(_selection); else tabs.SelectedIndex = 0; }
+                else OnReacquireMirror?.Invoke();
+            }));
+            _out.BorderlessChanged += v => { S.Borderless = v; if (borderless != null) borderless.Checked = v; };
+            aspect = (double)S.OutputWidth / S.OutputHeight;
+            _out.LockAspect = S.LockAspect;
+            BuildOutput();
+            Rebuild();
+            _out.TopMost = S.OutputTopMost;
+        }
+
+        internal void SetSource(CaptureSource selected)
+        {
+            if (S.Source == selected) return;
+            S.SwitchCamera(selected);
+            _source.SelectedIndex = (int)selected;
+            StopWindow();
+            acActive = depth = false;
+            StatusLabel.Text = "Connecting…";
+            ReadoutLabel.Text = details.Text = metrics.Text = "";
+            Rebuild();
+        }
+
+        internal void SyncCamera(bool active, string error, bool acknowledged, bool gameDepth = false)
+        {
+            if (acActive != active || depth != gameDepth)
+            {
+                acActive = active; depth = gameDepth;
+                Rebuild();
+            }
+            remote.Text = error != null ? "Control unavailable · " + error :
+                !active ? "Waiting for VMT_Camera. Check Python Apps in Content Manager." :
+                acknowledged ? "Camera settings applied" : "Waiting for camera settings. Check the Lua app version and render size.";
+        }
+
+        static void Clear(FlowLayoutPanel panel)
+        {
+            while (panel.Controls.Count > 0) panel.Controls[0].Dispose();
+        }
+        void Rebuild()
+        {
+            camera.SuspendLayout(); advanced.SuspendLayout();
+            remote.Parent = null;
+            Clear(camera); Clear(advanced);
+            refreshNudges = null;
+            bool ac = acActive || S.Source == CaptureSource.AssettoCorsa;
+            if (S.WindowMode) BuildWindow();
+            else
+            {
+                if (ac) BuildAc(); else BuildView();
+                var t = Section(camera, "Camera profiles");
+                AddFull(t, Row(Btn("Gameplay", () => Preset(1)), Btn("Streaming", () => Preset(0)), Btn("Cinematic", () => Preset(2))));
+                AddFull(t, Row(Btn("Save profile…", () => Profile(true)), Btn("Load profile…", () => Profile(false)),
+                    Btn("Reset camera", () => { S.ApplyCamera(new Settings().Snapshot()); Changed(); })));
+                AddFull(t, Note("Changes are remembered for this source. Loading a profile replaces its camera settings."));
+                if (ac) AddFull(Section(advanced, "Assetto Corsa"), Note("The game controls head tracking. Shadow and exposure options are in the VMT Center Camera sidebar."));
+            }
+            if (S.Source == CaptureSource.Auto) BuildGameDepth(advanced);
+            camera.ResumeLayout(true); advanced.ResumeLayout(true);
+        }
+        void Changed()
+        {
+            OnResetSmoothing?.Invoke();
+            Rebuild();
+        }
+        void Preset(int index)
+        {
+            S.Preset(index, acActive || S.Source == CaptureSource.AssettoCorsa);
+            Changed();
+        }
+        void Profile(bool save)
+        {
+            using FileDialog d = save ? new SaveFileDialog { FileName = "VMT-" + S.Source + ".json" } : new OpenFileDialog();
+            d.Filter = "VMT camera profile (*.json)|*.json";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                if (save) System.IO.File.WriteAllText(d.FileName, S.ExportCamera());
+                else { S.ImportCamera(System.IO.File.ReadAllText(d.FileName)); Changed(); }
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Camera profile"); }
+        }
+        void BuildView()
+        {
+            var t = Section(camera, depth ? "Centered camera · game depth" : "Framing");
+            bool stereo = S.EyeMixMode != EyeMixMode.CenterCamera;
+            var view = depth ? null : Choices("Centered", "Left eye", "Right eye");
+            var alignment = Note("");
+            void Describe() => alignment.Text = $"Reprojecting the {(S.SourceEye == 0 ? "left" : "right")} eye · {S.CenterOffset}% toward center";
+            if (!depth)
+            {
+                view.SelectedIndex = stereo ? -1 : S.CenterOffset > 0 ? 0 : S.SourceEye + 1;
+                if (stereo) AddFull(t, Note("Experimental stereo mode active. Select a view to return to one eye."));
+                AddField(t, "View", view);
+                view.SelectionChangeCommitted += (_, _) =>
+                {
+                    S.EyeMixMode = EyeMixMode.CenterCamera;
+                    S.CenterOffset = view.SelectedIndex == 0 ? 100 : 0;
+                    if (view.SelectedIndex > 0) S.SourceEye = view.SelectedIndex - 1;
+                    Changed();
+                };
+                if (!stereo) { Describe(); AddFull(t, alignment); }
+            }
+            Slider(t, "Horizontal FOV", 50, 140, (int)S.OutputFovDeg, v => $"{v}°", v => { S.OutputFovDeg = v; refreshNudges?.Invoke(); });
+            if (!depth && !stereo) AddFull(t, Toggle("Reduce black edges with adaptive crop", S.ProtectEdges, v => S.ProtectEdges = v));
+            var motion = Section(camera, "Stabilization");
+            var mode = Choices("Off", "Light", "Balanced", "Cinematic", "Custom");
+            mode.SelectedIndex = S.Stabilization();
+            AddField(motion, "Motion", mode);
+            var custom = Section(camera, "Custom smoothing");
+            custom.Visible = mode.SelectedIndex == 4;
+            mode.SelectionChangeCommitted += (_, _) =>
+            {
+                S.Stabilize(mode.SelectedIndex);
+                custom.Visible = mode.SelectedIndex == 4;
+                OnResetSmoothing?.Invoke();
+            };
+            Slider(motion, "Horizon lock", 0, 100, S.HorizonLock, v => $"{v}%", v => S.HorizonLock = v);
+            var trim = new Label { Text = $"{S.LevelTrimDeg:0.0}°", AutoSize = true, Anchor = AnchorStyles.Left };
+            void SetTrim(float v) { S.LevelTrimDeg = v; trim.Text = $"{v:0.0}°"; }
+            AddFull(motion, Row(Btn("Calibrate horizon", () =>
+            {
+                if (OnMeasureRoll?.Invoke() is float v) SetTrim(v);
+                else MessageBox.Show(this, "Look forward with headset tracking active.");
+            }), Btn("Clear tilt", () => SetTrim(0)), Btn("Reset motion", () =>
+            {
+                S.Stabilize(2); S.HorizonLock = 0; S.LevelTrimDeg = 0; Changed();
+            }), trim));
+            Slider(custom, "Rotation", 0, 100, S.RotationSmoothing, v => v.ToString(), v => S.RotationSmoothing = v);
+            Slider(custom, "Position", 0, 100, S.PositionSmoothing, v => v.ToString(), v => S.PositionSmoothing = v);
+            Slider(custom, "Responsiveness", 0, 100, S.Responsiveness, v => v.ToString(), v => S.Responsiveness = v);
+            Slider(custom, "Max lag", 1, 30, (int)S.MaxDeviationDeg, v => $"{v}°", v => S.MaxDeviationDeg = v);
+            AddFull(custom, Btn("Reset filter", () => OnResetSmoothing?.Invoke()));
+
+            if (!depth)
+            {
+                var a = Section(advanced, "Eye alignment");
+                var mix = Choices("One eye", "Stitch · experimental", "Blend 50/50 · experimental");
+                mix.SelectedIndex = stereo ? S.EyeMixMode + 1 : 0;
+                AddField(a, "Projection", mix);
+                mix.SelectionChangeCommitted += (_, _) =>
+                {
+                    S.EyeMixMode = mix.SelectedIndex == 0 ? EyeMixMode.CenterCamera : mix.SelectedIndex - 1;
+                    Changed();
+                };
+                if (!stereo)
+                {
+                    var eye = Choices("Left", "Right");
+                    eye.SelectedIndex = S.SourceEye;
+                    eye.SelectionChangeCommitted += (_, _) => { S.SourceEye = eye.SelectedIndex; Changed(); };
+                    AddField(a, "Preferred eye", eye);
+                    var shift = Slider(a, "Center offset", 0, 100, S.CenterOffset, v => $"{v}%", v => S.CenterOffset = v);
+                    shift.ValueChanged += (_, _) =>
+                    {
+                        Describe();
+                        view.SelectedIndex = S.CenterOffset == 0 ? S.SourceEye + 1 : 0;
+                    };
+
+                }
+                if (S.EyeMixMode == EyeMixMode.Stitch)
+                    Slider(a, "Seam feather", 0, 100, S.SeamFeather, v => $"{v}%", v => S.SeamFeather = v);
+                float Focus(int v) => 0.5f * MathF.Pow(200, v / 1000f);
+                Slider(a, "Focus distance", 0, 1000, (int)Math.Round(1000 * Math.Log(S.FocusDistance / 0.5) / Math.Log(200)),
+                    v => $"{Focus(v):0.0} m", v => { S.FocusDistance = Focus(v); refreshNudges?.Invoke(); });
+            }
+            var rig = Section(advanced, "Camera position and aim");
+            NumericUpDown Number(float value, float limit, Action<float> set)
+            {
+                var n = new NumericUpDown
+                {
+                    Minimum = -(decimal)limit,
+                    Maximum = (decimal)limit,
+                    DecimalPlaces = 1,
+                    Width = 99,
+                    Value = (decimal)Math.Clamp(value, -limit, limit)
+                };
+                n.ValueChanged += (_, _) => set((float)n.Value);
+                return n;
+            }
+            if (!depth)
+            {
+                bool updating = false;
+                void SetPixel(float v, bool x)
+                {
+                    if (updating) return;
+                    float mm = Math.Clamp(v / CameraMath.PixelsPerMm(S), -250, 250);
+                    if (x) S.CenterNudgeXmm = mm; else S.CenterNudgeYmm = mm;
+                    refreshNudges();
+                }
+                var x = Number(0, 100000, v => SetPixel(v, true));
+                var y = Number(0, 100000, v => SetPixel(v, false));
+                refreshNudges = () =>
+                {
+                    updating = true;
+                    float f = CameraMath.PixelsPerMm(S);
+                    x.Value = (decimal)(S.CenterNudgeXmm * f); y.Value = (decimal)(S.CenterNudgeYmm * f);
+                    updating = false;
+                };
+                refreshNudges();
+                AddField(rig, "Frame X / Y (px)", Row(x, y));
+            }
+            AddField(rig, "X / Y / Z (mm)", Row(
+                Number(S.CameraOffsetXmm, S.CameraLimitXmm, v => S.CameraOffsetXmm = v),
+                Number(S.CameraOffsetYmm, S.CameraLimitYmm, v => S.CameraOffsetYmm = v),
+                Number(S.CameraOffsetZmm, S.CameraLimitZmm, v => S.CameraOffsetZmm = v)));
+            AddField(rig, "Yaw / pitch / roll (°)", Row(
+                Number(S.CameraOffsetYawDeg, S.CameraLimitYawDeg, v => S.CameraOffsetYawDeg = v),
+                Number(S.CameraOffsetPitchDeg, S.CameraLimitPitchDeg, v => S.CameraOffsetPitchDeg = v),
+                Number(S.CameraOffsetRollDeg, S.CameraLimitRollDeg, v => S.CameraOffsetRollDeg = v)));
+            AddFull(rig, Btn("Reset framing", () =>
+            {
+                S.CameraOffsetXmm = S.CameraOffsetYmm = S.CameraOffsetZmm = 0;
+                S.CameraOffsetYawDeg = S.CameraOffsetPitchDeg = S.CameraOffsetRollDeg = 0;
+                S.LeftXmm = S.LeftYmm = S.RightXmm = S.RightYmm = S.BothXmm = S.BothYmm = 0;
+                S.OutputFovDeg = 95; S.FocusDistance = 2.5f; S.CenterOffset = 100; Changed();
+            }));
+        }
+
+        void BuildOutput()
+        {
+            var t = Section(output, "Output window");
+            width = new NumericUpDown { Minimum = 320, Maximum = 7680, Value = S.OutputWidth, Width = 90 };
+            height = new NumericUpDown { Minimum = 240, Maximum = 4320, Value = S.OutputHeight, Width = 90 };
+            void Link(bool horizontal)
+            {
+                if (syncing || !S.LockAspect) return;
+                syncing = true;
+                var other = horizontal ? height : width;
+                other.Value = Math.Clamp((decimal)Math.Round(horizontal ? (double)width.Value / aspect : (double)height.Value * aspect),
+                    other.Minimum, other.Maximum);
+                syncing = false;
+            }
+            width.ValueChanged += (_, _) => Link(true);
+            height.ValueChanged += (_, _) => Link(false);
+            void Apply(int w, int h)
+            {
+                _out.ClientSize = new Size(w, h);
+                SyncOutputSizeBoxes(_out.ClientSize.Width, _out.ClientSize.Height);
+            }
+            AddField(t, "Width × height", Row(width, height, Btn("Apply", () => Apply((int)width.Value, (int)height.Value))));
+            AddFull(t, Toggle("Lock aspect ratio", S.LockAspect, v =>
+            {
+                _out.LockAspect = S.LockAspect = v; aspect = (double)width.Value / (double)height.Value;
+            }));
+            AddFull(t, Row(Btn("720p", () => Apply(1280, 720)), Btn("1080p", () => Apply(1920, 1080)),
+                Btn("1440p", () => Apply(2560, 1440)), Btn("4K", () => Apply(3840, 2160)), Btn("Square", () => Apply(1440, 1440)),
+                Btn("21:9", () => Apply(2560, 1080))));
+            Slider(t, "Output FPS cap", 15, 144, S.OutputFpsCap, v => v.ToString(), v => S.OutputFpsCap = v);
+            borderless = Toggle("Borderless", S.Borderless, v => _out.Borderless = v);
+            AddFull(t, Row(borderless, Toggle("Always on top", S.OutputTopMost, v => _out.TopMost = S.OutputTopMost = v),
+                Toggle("VSync", S.VSync, v => S.VSync = v)));
+            AddFull(t, Btn("Reset output", () =>
+            {
+                _out.LockAspect = S.LockAspect = S.OutputTopMost = S.Borderless = false; S.OutputFpsCap = 60; S.VSync = true;
+                _out.TopMost = _out.Borderless = false; Apply(1920, 1080);
+                Clear(output); BuildOutput();
+            }));
+            BuildCullingMask(output);
+        }
+        public void SyncOutputSizeBoxes(int w, int h)
+        {
+            refreshNudges?.Invoke();
+            if (width == null || h <= 0) return;
+            syncing = true;
+            width.Value = Math.Clamp(w, 320, 7680); height.Value = Math.Clamp(h, 240, 4320);
+            aspect = (double)w / h;
+            syncing = false;
+        }
+
+        void BuildAc()
+        {
+            var ac = Section(camera, "Assetto Corsa · spectator camera");
+            AddFull(ac, remote);
             var resolution = Choices();
             int[] ids = { 1, 2, 3, 0, 4, 5, 6 };
             foreach (int id in ids)
@@ -92,114 +450,40 @@ namespace VRMirrorTools
             var lights = new CheckBox { Text = "Use original scene lighting", AutoSize = true, Checked = S.CspSceneLights };
             lights.CheckedChanged += (_, _) => S.CspSceneLights = lights.Checked;
             AddFull(ac, lights);
-            BuildView(flow);
-            BuildCameraRig(flow);
-            BuildMotion(flow);
-            BuildGameDepth(flow);
-            var gOut = Group(flow, "Output window");
-            var t = (TableLayoutPanel)gOut.Controls[0];
-            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            _numW = new NumericUpDown { Minimum = 320, Maximum = 7680, Width = 70, Value = Math.Clamp(S.OutputWidth, 320, 7680) };
-            _numH = new NumericUpDown { Minimum = 240, Maximum = 4320, Width = 70, Value = Math.Clamp(S.OutputHeight, 240, 4320) };
-            var bApply = new Button { Text = "Apply size", AutoSize = true };
-            bApply.Click += (a, b) => _out.ClientSize = new Size((int)_numW.Value, (int)_numH.Value);
-            row.Controls.AddRange(new Control[] { new Label { Text = "Size", AutoSize = true, Margin = new Padding(0, 6, 4, 0) }, _numW,
-                new Label { Text = "×", AutoSize = true, Margin = new Padding(2, 6, 2, 0) }, _numH, bApply });
-            AddFull(t, row);
-            var presets = new FlowLayoutPanel { AutoSize = true };
-            foreach (var (txt, w, h) in new[] { ("1080p", 1920, 1080), ("1440p", 2560, 1440), ("4K", 3840, 2160), ("1:1 1440", 1440, 1440), ("21:9", 2560, 1080) })
-            {
-                var pb = new Button { Text = txt, AutoSize = true };
-                pb.Click += (a, b) => { _numW.Value = w; _numH.Value = h; _out.ClientSize = new Size(w, h); };
-                presets.Controls.Add(pb);
-            }
-            AddFull(t, presets);
-            _chkBorderless = new CheckBox { Text = "Borderless  (double-click output window also toggles)", AutoSize = true, Checked = S.Borderless };
-            _chkBorderless.CheckedChanged += (a, b) => { if (!_building) _out.Borderless = _chkBorderless.Checked; };
-            _out.BorderlessChanged += v => { S.Borderless = v; if (_chkBorderless.Checked != v) _chkBorderless.Checked = v; };
-            Slider(t, "Output FPS cap", 15, 144, S.OutputFpsCap, v => $"{v}", v => S.OutputFpsCap = v);
-            _chkVsync = new CheckBox { Text = "VSync", AutoSize = true, Checked = S.VSync };
-            _chkVsync.CheckedChanged += (a, b) => S.VSync = _chkVsync.Checked;
-            _chkTop = new CheckBox { Text = "Output always on top", AutoSize = true, Checked = S.OutputTopMost };
-            _chkTop.CheckedChanged += (a, b) => { S.OutputTopMost = _chkTop.Checked; _out.TopMost = _chkTop.Checked; };
-            AddFull(t, _chkBorderless); AddFull(t, _chkVsync); AddFull(t, _chkTop);
-            BuildCullingMask(flow);
-            _advanced.Checked = S.MaskEnabled;
-            _advanced.CheckedChanged += (_, _) => UpdateGroups();
-            SyncSource();
-
-            _building = false;
-            if (S.OutputTopMost) _out.TopMost = true;
         }
-
-        void BuildSource(FlowLayoutPanel flow)
+        void BuildWindow()
         {
-            var t = (TableLayoutPanel)Group(flow, "Capture").Controls[0];
-            AddField(t, "Source", _source);
-            AddFull(t, StatusLabel);
-            AddFull(t, ReadoutLabel);
-            _reacquire = new Button { Text = "Re-acquire mirror", AutoSize = true };
-            _reacquire.Click += (a, b) => OnReacquireMirror?.Invoke();
-            _chkRawHook = new CheckBox
-            {
-                Text = "Filter out SteamVR overlays (Raw eye hook)",
-                AutoSize = true,
-                Checked = S.RawEyeHookMode
-            };
-            _chkRawHook.CheckedChanged += (a, b) =>
-            {
-                if (_building) return;
-                S.RawEyeHookMode = _chkRawHook.Checked;
-                OnReacquireMirror?.Invoke();
-            };
-            AddFull(t, _reacquire);
-            AddFull(t, _chkRawHook);
-            AddFull(t, _advanced);
-            _source.SelectedIndex = (int)S.Source;
-            _source.SelectionChangeCommitted += (a, b) =>
-            {
-                var selected = (CaptureSource)_source.SelectedIndex;
-                if (selected == CaptureSource.Compositor ||
-                    (selected == CaptureSource.Auto && S.Source != CaptureSource.Auto && !S.RawEyeHookMode))
-                {
-                    if (MessageBox.Show(this, "The OpenVR mirror may show dashboards and overlays. Switch to the compositor?",
-                        "Change source", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    { _source.SelectedIndex = (int)S.Source; return; }
-                }
-                SetSource(selected);
-            };
-
-            _windowOptions = Group(flow, "Game camera window (real render)");
-            t = (TableLayoutPanel)_windowOptions.Controls[0];
-            _windows.Width = 380;
-            _windows.DropDownWidth = 510;
-            _windows.DropDown += (a, b) =>
+            windows = Choices(); capture = new Button { AutoSize = true, Text = "Start" };
+            var t = Section(camera, "Window capture");
+            windows.Width = 380;
+            windows.DropDownWidth = 510;
+            windows.DropDown += (a, b) =>
             {
                 if (_selection != null) StopWindow();
-                _windows.Items.Clear();
-                _windows.Items.AddRange(VRMirrorTools.WindowTarget.Enumerate().ToArray());
+                windows.Items.Clear();
+                windows.Items.AddRange(VRMirrorTools.WindowTarget.Enumerate().ToArray());
             };
-            _windows.SelectedIndexChanged += (a, b) =>
+            windows.SelectedIndexChanged += (a, b) =>
             {
-                if (_selection != null && _windows.SelectedItem != _selection)
+                if (_selection != null && windows.SelectedItem != _selection)
                 {
                     _selection = null;
                     OnCaptureChange?.Invoke(null);
                 }
-                _capture.Text = _selection == null ? "Start" : "Stop";
-                _capture.Enabled = _windows.SelectedItem != null;
+                capture.Text = _selection == null ? "Start" : "Stop";
+                capture.Enabled = windows.SelectedItem != null;
             };
-            _capture.Click += (a, b) =>
+            capture.Click += (a, b) =>
             {
                 if (_selection != null) { StopWindow(); return; }
-                if (_windows.SelectedItem is not WindowTarget target) return;
+                if (windows.SelectedItem is not WindowTarget target) return;
                 _selection = target;
-                _capture.Text = "Stop";
+                capture.Text = "Stop";
                 OnCaptureChange?.Invoke(_selection);
             };
-            _capture.Enabled = false;
-            AddFull(t, Row(_windows, _capture));
-            AddFull(t, Note("This is the clean, artifact-free path: open the game's own camera view as a window (e.g. VRChat's stream or spectator camera), choose it below, then click Start. Frames are captured with Windows Graphics Capture from the real render; no OpenVR runtime is needed. Opening the list stops capture; some apps protect their output or return black frames."));
+            capture.Enabled = false;
+            AddFull(t, Row(windows, capture));
+            AddFull(t, Note("Opening the list stops capture. Select a window, then choose Start."));
             var zoom = Slider(t, "Zoom", 100, 400, S.WindowZoom, v => $"{v}%", v => S.WindowZoom = v);
             var x = new NumericUpDown { Minimum = -7680, Maximum = 7680, Value = S.WindowX, Width = 78 };
             var y = new NumericUpDown { Minimum = -4320, Maximum = 4320, Value = S.WindowY, Width = 78 };
@@ -210,43 +494,6 @@ namespace VRMirrorTools
             AddField(t, "Frame X / Y (px)", Row(x, y, reset));
         }
 
-        internal void SetSource(CaptureSource selected)
-        {
-            S.Source = selected;
-            _source.SelectedIndex = (int)selected;
-            StopWindow();
-            SyncSource();
-        }
-
-        internal void SyncCamera(bool active, string error, bool acknowledged)
-        {
-            bool autoCamera = active && S.Source == CaptureSource.Auto;
-            if (_autoCamera != autoCamera) { _autoCamera = autoCamera; UpdateGroups(); }
-            _remote.Text = error != null ? "Control unavailable: " + error :
-                !active ? "Waiting for camera. Check VMT Camera in Content Manager → Python Apps." :
-                acknowledged ? "Camera settings applied" : "Waiting for camera response. Check the Lua app version.";
-        }
-
-        void UpdateGroups()
-        {
-            bool camera = _autoCamera || S.Source == CaptureSource.AssettoCorsa;
-            bool eyes = !S.WindowMode && !camera;
-            _camera.Visible = camera;
-            _windowOptions.Visible = S.WindowMode;
-            _gameDepth.Visible = _chkRawHook.Visible = _advanced.Checked && eyes && S.Source == CaptureSource.Auto;
-            _view.Visible = eyes;
-            _rig.Visible = _motion.Visible = _reacquire.Visible = eyes && _advanced.Checked;
-            _mask.Visible = _advanced.Checked;
-        }
-
-        void SyncSource()
-        {
-            _autoCamera = false;
-            UpdateGroups();
-            StatusLabel.Text = S.WindowMode ? "Output black. Select a window below." : "Waiting for OpenVR...";
-            ReadoutLabel.Text = "";
-        }
-
         void StopWindow()
         {
             ClearSelection();
@@ -255,10 +502,11 @@ namespace VRMirrorTools
 
         internal void ClearSelection()
         {
+            if (windows == null || windows.IsDisposed) return;
             _selection = null;
-            _windows.Items.Clear();
-            _capture.Text = "Start";
-            _capture.Enabled = false;
+            windows.Items.Clear();
+            capture.Text = "Start";
+            capture.Enabled = false;
         }
 
         internal void ShowCaptureError(string message)
@@ -268,181 +516,74 @@ namespace VRMirrorTools
             var mirror = new TaskDialogButton("Use OpenVR");
             var page = new TaskDialogPage
             {
-                Caption = "VR Mirror Tools", Heading = "Window capture stopped",
+                Caption = "VR Mirror Tools",
+                Heading = "Window capture stopped",
                 Text = message + "\n\nThe output is black. Switching to OpenVR may show dashboards and overlays.",
-                Icon = TaskDialogIcon.Warning, AllowCancel = true,
-                Buttons = { stay, choose, mirror }, DefaultButton = stay
+                Icon = TaskDialogIcon.Warning,
+                AllowCancel = true,
+                Buttons = { stay, choose, mirror },
+                DefaultButton = stay
             };
             var result = TaskDialog.ShowDialog(this, page);
             if (result == mirror) SetSource(CaptureSource.Compositor);
-            else if (result == choose) { _windows.Focus(); _windows.DroppedDown = true; }
+            else if (result == choose) { windows.Focus(); windows.DroppedDown = true; }
         }
 
-        void BuildView(FlowLayoutPanel flow)
-        {
-            _view = Group(flow, "VR camera");
-            var t = (TableLayoutPanel)_view.Controls[0];
-            var view = Choices("Center", "Left eye", "Right eye", "Stitch", "Blend 50/50");
-            var eye = Choices("Left eye", "Right eye");
-            eye.SelectedIndex = S.SourceEye;
-            AddField(t, "View", view);
-            AddField(t, "Source eye", eye);
-            var offset = Slider(t, "Center offset", 0, 100, S.CenterOffset, v => $"{v}%", v =>
-            {
-                S.CenterOffset = v;
-                if (S.EyeMixMode == EyeMixMode.CenterCamera)
-                    view.SelectedIndex = v == 100 ? 0 : S.SourceEye + 1;
-            });
-            int focusTick = (int)Math.Round(1000 * Math.Log(S.FocusDistance / 0.5) / Math.Log(200));
-            float Focus(int v) => 0.5f * MathF.Pow(200f, v / 1000f);
-            Slider(t, "Focus distance", 0, 1000, focusTick, v => $"{Focus(v):0.00} m",
-                v => { S.FocusDistance = Focus(v); _refreshNudges(); });
-            Slider(t, "Horizontal FOV", 50, 140, (int)Math.Round(S.OutputFovDeg), v => $"{v}°",
-                v => { S.OutputFovDeg = v; _refreshNudges(); });
-            var feather = Slider(t, "Seam feather", 0, 100, S.SeamFeather, v => $"{v}%", v => S.SeamFeather = v);
-            AddFull(t, Note("100% centers the camera at the focus distance. 0% starts at the chosen eye. Narrow the FOV if black edges appear. For a true centre view with no reprojection artifacts, capture the game's own camera window instead (above)."));
-            var setNudges = BuildNudges(t);
-            void Sync()
-            {
-                bool single = S.EyeMixMode == EyeMixMode.CenterCamera;
-                eye.Enabled = offset.Enabled = single;
-                feather.Enabled = S.EyeMixMode == EyeMixMode.Stitch;
-                setNudges(true);
-                eye.SelectedIndex = S.SourceEye;
-                offset.Value = S.CenterOffset;
-                view.SelectedIndex = single ? (S.CenterOffset == 100 ? 0 : S.SourceEye + 1) : S.EyeMixMode == EyeMixMode.Stitch ? 3 : 4;
-                _refreshNudges();
-            }
-            view.SelectionChangeCommitted += (a, b) =>
-            {
-                int v = view.SelectedIndex;
-                S.EyeMixMode = v == 3 ? EyeMixMode.Stitch : v == 4 ? EyeMixMode.Blend : EyeMixMode.CenterCamera;
-                if (v == 0) S.CenterOffset = 100;
-                if (v == 1 || v == 2) { S.SourceEye = v - 1; S.CenterOffset = 0; }
-                Sync();
-            };
-            eye.SelectionChangeCommitted += (a, b) => { S.SourceEye = eye.SelectedIndex; Sync(); };
-            Sync();
-        }
 
         void BuildGameDepth(FlowLayoutPanel flow)
         {
-            _gameDepth = Group(flow, "Game capture depth (Tier 2)");
-            var t = (TableLayoutPanel)_gameDepth.Controls[0];
+            var t = Section(flow, "Auto · fallback sources");
+            AddFull(t, Toggle("Use raw eyes for VR fallback", S.RawEyeHookMode, v => { S.RawEyeHookMode = v; OnReacquireMirror?.Invoke(); }));
+            AddFull(t, Note("Turning off raw eyes can expose SteamVR overlays. Game attachment uses a native hook."));
             var near = new NumericUpDown
             {
-                Width = 110, DecimalPlaces = 3, Increment = 0.01m,
-                Minimum = 0, Maximum = 1000,
+                Width = 110,
+                DecimalPlaces = 3,
+                Increment = 0.01m,
+                Minimum = 0,
+                Maximum = 1000,
                 Value = Math.Clamp((decimal)S.GameNearZ, 0, 1000)
             };
             var far = new NumericUpDown
             {
-                Width = 130, DecimalPlaces = 1, Increment = 10m,
-                Minimum = 0, Maximum = 10000000,
+                Width = 130,
+                DecimalPlaces = 1,
+                Increment = 10m,
+                Minimum = 0,
+                Maximum = 10000000,
                 Value = Math.Clamp((decimal)S.GameFarZ, 0, 10000000)
             };
             near.ValueChanged += (a, b) => S.GameNearZ = near.Value == 0 ? 0f : (float)near.Value;
             far.ValueChanged += (a, b) => S.GameFarZ = far.Value == 0 ? 0f : (float)far.Value;
-            _chkGameAuto = new CheckBox
+            var _chkGameAuto = new CheckBox
             {
                 Text = "Auto-attach hook to the VR game (also after restarts)",
                 AutoSize = true,
                 Checked = S.GameAutoAttach
             };
             _chkGameAuto.CheckedChanged += (a, b) => S.GameAutoAttach = _chkGameAuto.Checked;
-            _txtGameProcess = new TextBox { Width = 150, Text = S.GameProcessName ?? "" };
+            var _txtGameProcess = new TextBox { Width = 150, Text = S.GameProcessName ?? "" };
             _txtGameProcess.TextChanged += (a, b) =>
             {
                 S.GameProcessName = (_txtGameProcess.Text ?? "").Trim();
                 if (S.GameProcessName.Length > 128) S.GameProcessName = S.GameProcessName.Substring(0, 128);
             };
-            _attachGame = new Button { Text = "Attach game hook", AutoSize = true };
+            var _attachGame = new Button { Text = "Attach game hook", AutoSize = true };
             _attachGame.Click += (a, b) => OnAttachGameHook?.Invoke();
-            AddField(t, "Near Z (0 = auto)", near);
-            AddField(t, "Far Z (0 = auto)", far);
+            if (depth)
+            {
+                AddField(t, "Near Z (0 = auto)", near);
+                AddField(t, "Far Z (0 = auto)", far);
+                AddFull(t, Btn("Reset depth", () => near.Value = far.Value = 0));
+            }
+            else { near.Dispose(); far.Dispose(); }
             AddFull(t, _chkGameAuto);
+            _attachGame.Enabled = !acActive;
             AddField(t, "Game process", Row(_txtGameProcess, _attachGame));
-            AddFull(t, Note("When GameCaptureHook is active it derives near/far (and reversed-Z) from the game's own projection matrix. Tier 2 always builds one centered mono view from both eyes through real depth (no stereo separation; the VR camera View/Source eye/Center offset controls do not apply). Use the Camera rig to offset or aim the output camera, and override near/far here or with --near / --far if distant geometry parallax looks wrong. Auto-attach finds the running D3D11 VR game on its own (OpenVR scene or VR runtime module) and reattaches after a game restart; leave Game process blank for automatic detection or enter an exe name/PID."));
         }
-
-        void BuildCameraRig(FlowLayoutPanel flow)
-        {
-            _rig = Group(flow, "Camera rig (HMD child)");
-            var t = (TableLayoutPanel)_rig.Controls[0];
-
-            NumericUpDown Box(float value, float min, float max, decimal increment)
-            {
-                var box = new NumericUpDown
-                {
-                    Width = 84, DecimalPlaces = 1, Increment = increment,
-                    Minimum = (decimal)min, Maximum = (decimal)max,
-                    Value = Math.Clamp((decimal)value, (decimal)min, (decimal)max)
-                };
-                return box;
-            }
-            NumericUpDown LimitBox(float value, float max) => new NumericUpDown
-            {
-                Width = 84, DecimalPlaces = 0, Increment = 25,
-                Minimum = 0, Maximum = (decimal)max,
-                Value = Math.Clamp((decimal)value, 0, (decimal)max)
-            };
-
-            var ox = Box(S.CameraOffsetXmm, -S.CameraLimitXmm, S.CameraLimitXmm, 1);
-            var oy = Box(S.CameraOffsetYmm, -S.CameraLimitYmm, S.CameraLimitYmm, 1);
-            var oz = Box(S.CameraOffsetZmm, -S.CameraLimitZmm, S.CameraLimitZmm, 1);
-            var oyaw = Box(S.CameraOffsetYawDeg, -S.CameraLimitYawDeg, S.CameraLimitYawDeg, 1);
-            var opitch = Box(S.CameraOffsetPitchDeg, -S.CameraLimitPitchDeg, S.CameraLimitPitchDeg, 1);
-            var oroll = Box(S.CameraOffsetRollDeg, -S.CameraLimitRollDeg, S.CameraLimitRollDeg, 1);
-            var lx = LimitBox(S.CameraLimitXmm, Settings.MaxCameraOffsetMm);
-            var ly = LimitBox(S.CameraLimitYmm, Settings.MaxCameraOffsetMm);
-            var lz = LimitBox(S.CameraLimitZmm, Settings.MaxCameraOffsetMm);
-            var lyaw = LimitBox(S.CameraLimitYawDeg, Settings.MaxCameraYawRollDeg);
-            var lpitch = LimitBox(S.CameraLimitPitchDeg, Settings.MaxCameraPitchDeg);
-            var lroll = LimitBox(S.CameraLimitRollDeg, Settings.MaxCameraYawRollDeg);
-            lyaw.Increment = lpitch.Increment = lroll.Increment = 5;
-
-            AddField(t, "Offset mm X/Y/Z", Row(ox, oy, oz));
-            AddField(t, "Aim ° Yaw/Pitch/Roll", Row(oyaw, opitch, oroll));
-            AddField(t, "Limit mm X/Y/Z", Row(lx, ly, lz));
-            AddField(t, "Limit ° Yaw/Pitch/Roll", Row(lyaw, lpitch, lroll));
-            AddFull(t, Note("The camera is a child of the HMD: offsets and aim are local (+X right, +Y up, +Z forward). Limits clamp each axis."));
-
-            bool sync = false;
-            void Refresh()
-            {
-                sync = true;
-                S.CameraLimitXmm = (float)lx.Value; S.CameraLimitYmm = (float)ly.Value; S.CameraLimitZmm = (float)lz.Value;
-                S.CameraLimitYawDeg = (float)lyaw.Value; S.CameraLimitPitchDeg = (float)lpitch.Value; S.CameraLimitRollDeg = (float)lroll.Value;
-                float ClampAxis(NumericUpDown box, float limit, float value)
-                {
-                    box.Minimum = -(decimal)limit; box.Maximum = (decimal)limit;
-                    value = Math.Clamp(value, -limit, limit);
-                    box.Value = (decimal)value;
-                    return value;
-                }
-                S.CameraOffsetXmm = ClampAxis(ox, S.CameraLimitXmm, S.CameraOffsetXmm);
-                S.CameraOffsetYmm = ClampAxis(oy, S.CameraLimitYmm, S.CameraOffsetYmm);
-                S.CameraOffsetZmm = ClampAxis(oz, S.CameraLimitZmm, S.CameraOffsetZmm);
-                S.CameraOffsetYawDeg = ClampAxis(oyaw, S.CameraLimitYawDeg, S.CameraOffsetYawDeg);
-                S.CameraOffsetPitchDeg = ClampAxis(opitch, S.CameraLimitPitchDeg, S.CameraOffsetPitchDeg);
-                S.CameraOffsetRollDeg = ClampAxis(oroll, S.CameraLimitRollDeg, S.CameraOffsetRollDeg);
-                sync = false;
-            }
-            ox.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetXmm = (float)ox.Value; };
-            oy.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetYmm = (float)oy.Value; };
-            oz.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetZmm = (float)oz.Value; };
-            oyaw.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetYawDeg = (float)oyaw.Value; };
-            opitch.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetPitchDeg = (float)opitch.Value; };
-            oroll.ValueChanged += (a, b) => { if (!sync) S.CameraOffsetRollDeg = (float)oroll.Value; };
-            foreach (var limit in new[] { lx, ly, lz, lyaw, lpitch, lroll })
-                limit.ValueChanged += (a, b) => { if (!sync) Refresh(); };
-            Refresh();
-        }
-
         void BuildCullingMask(FlowLayoutPanel flow)
         {
-            var g = _mask = Group(flow, "Virtual culling mask");
-            var t = (TableLayoutPanel)g.Controls[0];
+            var t = Section(flow, "Output mask");
             var chk = new CheckBox { Text = "Enable virtual culling mask", AutoSize = true, Checked = S.MaskEnabled };
             var shape = Choices("Square", "Rectangle (3:2)", "Triangle", "Circle", "Pentagon", "Hexagon",
                 "16:9 Frustum", "21:9 Frustum", "4:3 Frustum");
@@ -459,89 +600,8 @@ namespace VRMirrorTools
             shape.SelectionChangeCommitted += (a, b) => S.MaskShape = shape.SelectedIndex;
             sizing.SelectionChangeCommitted += (a, b) => S.MaskFill = sizing.SelectedIndex == 1;
             AddFull(t, Note("Outside the mask stays black and is not shaded. Fit keeps the whole shape visible; Fill scales it to cover the window. Size scales the shape around its centre."));
+            AddFull(t, Btn("Reset mask", () => { S.MaskEnabled = S.MaskFill = false; S.MaskShape = 0; S.MaskSizePercent = 100; Clear(output); BuildOutput(); }));
             Sync();
-        }
-
-        Action<bool> BuildNudges(TableLayoutPanel t)
-        {
-            int start = t.Controls.Count;
-            var units = Choices("Pixels (px)", "Millimetres (mm)");
-            units.Width = 155;
-            units.SelectedIndex = S.DisplayMillimetres ? 1 : 0;
-            var reset = new Button { Text = "Reset nudge", AutoSize = true };
-            AddField(t, "Nudge units", Row(units, reset));
-            bool updating = false;
-            float UnitsPerMm() => S.DisplayMillimetres ? 1f : CameraMath.PixelsPerMm(S);
-            Action MakeAxis(string label, Func<float> read, Action<float> write)
-            {
-                var bar = new TrackBar { Minimum = -500, Maximum = 500, Width = 210, AutoSize = false, Height = 27, TickStyle = TickStyle.None };
-                var number = new NumericUpDown { Width = 95 };
-                AddField(t, label, Row(bar, number));
-                bar.ValueChanged += (a, b) =>
-                {
-                    if (updating) return;
-                    write(bar.Value * 0.5f);
-                    _refreshNudges();
-                };
-                number.ValueChanged += (a, b) =>
-                {
-                    if (updating) return;
-                    write(Math.Clamp((float)number.Value / UnitsPerMm(), -Settings.MaxNudgeMm, Settings.MaxNudgeMm));
-                    updating = true;
-                    bar.Value = (int)Math.Round(read() * 2);
-                    updating = false;
-                };
-                return () =>
-                {
-                    var scale = (decimal)UnitsPerMm();
-                    number.DecimalPlaces = S.DisplayMillimetres ? 1 : scale < 0.1m ? 3 : 2;
-                    number.Increment = S.DisplayMillimetres ? 0.5m : Math.Min(1m, Math.Max(0.001m, Math.Round(scale / 2, number.DecimalPlaces)));
-                    number.Maximum = (decimal)Settings.MaxNudgeMm * scale;
-                    number.Minimum = -number.Maximum;
-                    number.Value = Math.Clamp((decimal)read() * scale, number.Minimum, number.Maximum);
-                    bar.Value = (int)Math.Round(read() * 2);
-                };
-            }
-            var refreshX = MakeAxis("Nudge X (right)", () => S.CenterNudgeXmm, v => S.CenterNudgeXmm = v);
-            var refreshY = MakeAxis("Nudge Y (up)", () => S.CenterNudgeYmm, v => S.CenterNudgeYmm = v);
-            _refreshNudges = () => { updating = true; refreshX(); refreshY(); updating = false; };
-            units.SelectionChangeCommitted += (a, b) => { S.DisplayMillimetres = units.SelectedIndex == 1; _refreshNudges(); };
-            reset.Click += (a, b) => { S.CenterNudgeXmm = S.CenterNudgeYmm = 0; _refreshNudges(); };
-            AddFull(t, Note("Nudges are saved per eye. Pixel values follow focus, FOV and output size. The sliders move in 0.5 mm steps up to ±250 mm."));
-            var created = new Control[Math.Max(0, t.Controls.Count - start)];
-            for (int i = 0; i < created.Length; i++) created[i] = t.Controls[start + i];
-            return enabled => { foreach (var c in created) c.Enabled = enabled; };
-        }
-
-        void BuildMotion(FlowLayoutPanel flow)
-        {
-            _motion = Group(flow, "Horizon and motion");
-            var t = (TableLayoutPanel)_motion.Controls[0];
-            Slider(t, "Horizon lock", 0, 100, S.HorizonLock, v => $"{v}%", v => S.HorizonLock = v);
-            var level = new Button { Text = "Level now", AutoSize = true };
-            var clear = new Button { Text = "Clear tilt", AutoSize = true };
-            var trim = new Label { Text = $"{S.LevelTrimDeg:0.00}°", AutoSize = true, Anchor = AnchorStyles.Left };
-            void SetTrim(float value) { S.LevelTrimDeg = value; trim.Text = $"{value:0.00}°"; }
-            level.Click += (a, b) =>
-            {
-                if (OnMeasureRoll?.Invoke() is float degrees) SetTrim(degrees);
-                else MessageBox.Show(this, "Look forward with tracking active to set the neutral tilt.", "Level now");
-            };
-            clear.Click += (a, b) => SetTrim(0);
-            AddField(t, "Headset tilt", Row(level, clear, trim));
-            AddFull(t, Note("Level now saves your comfortable angle. Use 0% lock for natural tilt or 100% for a level horizon."));
-            var chk = new CheckBox { Text = "Smooth motion", Checked = S.SmoothingEnabled, AutoSize = true };
-            var reset = new Button { Text = "Reset filter", AutoSize = true };
-            reset.Click += (a, b) => OnResetSmoothing?.Invoke();
-            AddFull(t, Row(chk, reset));
-            var sliders = new[] {
-                Slider(t, "Rotation smoothing", 0, 100, S.RotationSmoothing, v => $"{v}", v => S.RotationSmoothing = v),
-                Slider(t, "Responsiveness", 0, 100, S.Responsiveness, v => $"{v}", v => S.Responsiveness = v),
-                Slider(t, "Position smoothing", 0, 100, S.PositionSmoothing, v => $"{v}", v => S.PositionSmoothing = v),
-                Slider(t, "Max lag", 1, 30, (int)Math.Round(S.MaxDeviationDeg), v => $"{v}°", v => S.MaxDeviationDeg = v)
-            };
-            chk.CheckedChanged += (a, b) => { S.SmoothingEnabled = chk.Checked; foreach (var tb in sliders) tb.Enabled = chk.Checked; OnResetSmoothing?.Invoke(); };
-            foreach (var tb in sliders) tb.Enabled = chk.Checked;
         }
 
         static void AddField(TableLayoutPanel table, string label, Control field)
@@ -551,26 +611,6 @@ namespace VRMirrorTools
             table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, r);
             table.Controls.Add(field, 1, r);
             table.SetColumnSpan(field, 2);
-        }
-
-        public void SyncOutputSizeBoxes(int w, int h)
-        {
-            _refreshNudges();
-            if (w >= _numW.Minimum && w <= _numW.Maximum) _numW.Value = w;
-            if (h >= _numH.Minimum && h <= _numH.Maximum) _numH.Value = h;
-        }
-
-        // ---------------- layout helpers ----------------
-        static GroupBox Group(FlowLayoutPanel parent, string title)
-        {
-            var g = new GroupBox { Text = title, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(520, 0), Padding = new Padding(8) };
-            var t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3, Dock = DockStyle.None, Location = new Point(8, 22) };
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 60));
-            g.Controls.Add(t);
-            parent.Controls.Add(g);
-            return g;
         }
 
         static void AddFull(TableLayoutPanel t, Control c)

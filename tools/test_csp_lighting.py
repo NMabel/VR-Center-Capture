@@ -105,6 +105,11 @@ for supported in (True, False):
       script.update() ready()
       assert(n==allocations)
     end
+    clock=61.1
+    remote.word=0x560DC000
+    script.update() ready()
+    script.update() ready()
+    assert(state.reserved2>0, 'missing camera FPS telemetry')
     failAllocation=true
     remote.word=0x562DC000
     script.update() ready()

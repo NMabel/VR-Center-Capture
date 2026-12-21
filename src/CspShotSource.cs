@@ -59,6 +59,7 @@ namespace VRMirrorTools
         public int Width { get; private set; }
         public int Height { get; private set; }
         public ulong FrameIndex { get; private set; }
+        public double CameraFps { get; private set; }
         public uint ControlEcho { get; private set; }
         public uint Sequence { get; private set; }
         public bool ColorIsSrgb { get; private set; }
@@ -162,6 +163,7 @@ namespace VRMirrorTools
             Width = (int)h.Width;
             Height = (int)h.Height;
             FrameIndex = h.FrameIndex;
+            CameraFps = h.Reserved2 / 100.0;
             ControlEcho = h.Reserved3;
             Sequence = h.Sequence;
             Gamma = float.IsFinite(h.Gamma) ? Math.Clamp(h.Gamma, 0.01f, 8f) : 1f;

@@ -17,6 +17,32 @@ namespace VRMirrorTools
                 ok = false;
             }
 
+            var profile = new Settings { Source = CaptureSource.RawEyes, OutputFovDeg = 88 };
+            profile.SwitchCamera(CaptureSource.Compositor);
+            profile.OutputFovDeg = 104;
+            profile.SwitchCamera(CaptureSource.AssettoCorsa);
+            profile.CspResolution = 5;
+            profile = Settings.Parse(JsonSerializer.Serialize(profile));
+            profile.SwitchCamera(CaptureSource.RawEyes);
+            Check(profile.OutputFovDeg == 88, "raw profile");
+            profile.SwitchCamera(CaptureSource.Compositor);
+            Check(profile.OutputFovDeg == 104, "compositor profile");
+            profile.SwitchCamera(CaptureSource.AssettoCorsa);
+            Check(profile.CspResolution == 5, "AC profile");
+            var imported = new Settings { Source = CaptureSource.Window, OutputWidth = 900, GameAutoAttach = false };
+            imported.ImportCamera(profile.ExportCamera());
+            Check(imported.CspResolution == 5 && imported.WindowMode && imported.OutputWidth == 900 && !imported.GameAutoAttach,
+                "portable camera excludes permissions and output");
+            for (int mode = 0; mode < 4; mode++) { imported.Stabilize(mode); Check(imported.Stabilization() == mode, "motion preset"); }
+            var styles = new Settings();
+            styles.Preset(2, true);
+            Check(styles.CspFrameCap == 30 && styles.CspFov == 78 && styles.OutputFovDeg == 95, "AC preset isolation");
+            styles.Preset(1, false);
+            Check(styles.CspFrameCap == 30 && styles.OutputFovDeg == 105, "VR preset isolation");
+            var symmetric = CameraMath.FromRaw(-1, 1, -1, 1);
+            Check(CameraMath.SafeScale(Pose.Identity, symmetric, 0.7f, 1, 2) == 1, "safe view unchanged");
+            float crop = CameraMath.SafeScale(Pose.Identity, symmetric, 1.2f, 1, 2);
+            Check(crop > 0.79f && crop < 0.81f, "crop protects texture edges");
             var k = CameraMath.FromRaw(-1.3f, 0.9f, -1.1f, 1.4f);
             Check(k.Left == -1.3f && k.Right == 0.9f && k.Up == 1.4f && k.Down == 1.1f,
                 "unequal OpenVR vertical projection bounds");
@@ -35,7 +61,7 @@ namespace VRMirrorTools
             {
                 Head = Pose.Identity,
                 EyeToHeadL = new Pose { P = new Vector3(-0.030f, 0.002f, -0.012f), Q = Quaternion.CreateFromYawPitchRoll(0.1f, 0, 0) },
-                EyeToHeadR = new Pose { P = new Vector3( 0.034f, 0.004f, -0.008f), Q = Quaternion.CreateFromYawPitchRoll(-0.1f, 0, 0) }
+                EyeToHeadR = new Pose { P = new Vector3(0.034f, 0.004f, -0.008f), Q = Quaternion.CreateFromYawPitchRoll(-0.1f, 0, 0) }
             };
             var view = new Pose { P = new Vector3(1, 2, 3), Q = Quaternion.CreateFromYawPitchRoll(MathF.PI / 2, 0, 0) };
             void Expect(int eye, int offset, float x, float y, float z)

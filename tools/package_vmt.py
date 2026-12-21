@@ -1,9 +1,12 @@
 """Package the Release build and the game apps with explicit file allowlists."""
+import argparse
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-release = root / 'bin/Release/net8.0-windows10.0.19041.0'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--build-dir', type=Path, default=Path('bin/Release/net8.0-windows10.0.19041.0'))
+release = root / parser.parse_args().build_dir
 out = root / 'dist'
 out.mkdir(exist_ok=True)
 lua = root / 'csp/VRMirrorCenterShot'
@@ -16,7 +19,7 @@ desktop = {n: release/n for n in (
     'Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll','SharpDX.dll',
     'SharpDX.Direct3D11.dll','SharpDX.D3DCompiler.dll','SharpDX.DXGI.dll',
     'SharpDX.Mathematics.dll')}
-desktop.update({'AC-Setup.md':lua/'README.md','README.md':root/'README.md',
+desktop.update({'AC-Setup.md':lua/'README.md','README.md':root/'README.md','CHANGELOG.md':root/'CHANGELOG.md',
                 'Set-CspCenterShotEnabled.ps1':root/'tools/Set-CspCenterShotEnabled.ps1',
                 'Start VMT.bat':b'@echo off\r\ncd /d "%~dp0"\r\ndotnet VRMirrorTools.dll %*\r\nif errorlevel 1 pause\r\n'})
 for name, files in [('VMT-AC-ContentManager',apps),('VMT-Windows',desktop)]:

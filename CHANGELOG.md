@@ -1,0 +1,27 @@
+# VR Mirror Tools v0.4.0
+
+This prerelease updates the Windows controls and Assetto Corsa camera telemetry. **Update both ZIPs** to see camera FPS alongside output FPS.
+
+## Changes since v0.3.0-beta.1
+
+- **Camera** now shows the controls for the active renderer. Choose Centered, Left eye or Right eye for VR. Stitch and Blend remain available under Advanced.
+- **Profiles** remember camera settings per source. Choose Gameplay, Streaming or Cinematic, or save and load a JSON profile. Imports leave capture permissions and desktop output settings unchanged.
+- **Stabilization** offers Off, Light, Balanced, Cinematic and Custom. Optional adaptive cropping reduces black edges in single-eye views.
+- **Output** adds aspect ratio locking and separate resets for framing, motion, output and masking.
+- **Diagnostics** adds an optional overlay with output FPS, AC spectator FPS and GPU time for VMT drawing. The overlay appears in recordings when enabled. GPU time excludes the game's rendering work.
+- **Auto** skips unnecessary OpenVR mirror acquisition when a higher-priority camera supplies frames.
+- **Assetto Corsa** keeps independent render resolution, FOV, frame cap and original scene lighting controls. The camera still shuts down when VMT closes or switches to another source.
+
+## Install or upgrade
+
+1. Close VMT and Assetto Corsa. Extract **VMT-Windows.zip** to a writable folder. Install the [.NET 8 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/8.0). To retain preferences in a new folder, copy your previous settings.json before launch.
+2. For Assetto Corsa, drag **VMT-AC-ContentManager.zip** into Content Manager. Verify both the Lua and Python apps are included. If needed, extract the archive directly into the game folder.
+3. Enable **VMT_Camera** under Settings → Assetto Corsa → Python Apps. Run **Start VMT.bat** and select **Assetto Corsa (CSP center camera)**. See the [AC setup and cockpit sunlight guide](https://github.com/NMabel/VR-Center-Capture/blob/v0.4.0/csp/VRMirrorCenterShot/README.md).
+
+Auto can attach a native game hook. Check game and anti-cheat rules before using hooks. The OpenVR compositor can show private overlays.
+
+## Known limitations
+
+The synthetic renderer suite still reports failures in two single-eye CPU depth tests, `depth_center_leftonly` and `depth_center_rightonly`. The previous beta produced identical results. Live headset performance and in-game camera switching still need testing.
+
+[Compare changes with the previous beta](https://github.com/NMabel/VR-Center-Capture/compare/v0.3.0-beta.1...v0.4.0)

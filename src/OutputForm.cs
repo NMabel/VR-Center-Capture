@@ -11,12 +11,17 @@ namespace VRMirrorTools
         const int HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14,
                   HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct BoundsRect { public int Left, Top, Right, Bottom; }
+        internal bool LockAspect { get; set; }
+        double dragAspect;
         bool _borderless;
         public event Action<bool> BorderlessChanged;
         public event Action ScreenshotRequested;
 
         public OutputForm()
         {
+            ResizeBegin += (_, _) => dragAspect = ClientSize.Width / (double)Math.Max(1, ClientSize.Height);
             Text = "VR Mirror Tools - OUTPUT";
             BackColor = Color.Black;
             StartPosition = FormStartPosition.Manual;
@@ -47,6 +52,25 @@ namespace VRMirrorTools
 
         protected override void WndProc(ref Message m)
         {
+            const int WM_SIZING = 0x0214;
+            if (m.Msg == WM_SIZING && LockAspect && dragAspect > 0)
+            {
+                // Windows supplies outer bounds. Preserve the ratio of the actual image.
+                int edge = (int)m.WParam;
+                var rect = System.Runtime.InteropServices.Marshal.PtrToStructure<BoundsRect>(m.LParam);
+                int dx = Width - ClientSize.Width, dy = Height - ClientSize.Height;
+                if (edge == 3 || edge == 6)
+                    rect.Right = rect.Left + dx + (int)Math.Round(Math.Max(1, rect.Bottom - rect.Top - dy) * dragAspect);
+                else
+                {
+                    int h = dy + (int)Math.Round(Math.Max(1, rect.Right - rect.Left - dx) / dragAspect);
+                    if (edge == 4 || edge == 5) rect.Top = rect.Bottom - h;
+                    else rect.Bottom = rect.Top + h;
+                }
+                System.Runtime.InteropServices.Marshal.StructureToPtr(rect, m.LParam, false);
+                m.Result = new IntPtr(1);
+                return;
+            }
             if (m.Msg == WM_NCHITTEST && _borderless)
             {
                 int x = (short)(m.LParam.ToInt64() & 0xFFFF);

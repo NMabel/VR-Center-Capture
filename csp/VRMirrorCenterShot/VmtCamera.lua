@@ -260,7 +260,7 @@ local function publishShot(frameIndex)
   sharedState.height = outputHeight
   sharedState.format = 28 -- DXGI_FORMAT_R8G8B8A8_UNorm
   sharedState.reserved = 0
-  sharedState.reserved2 = 0
+  sharedState.reserved2 = sharedHandle and math.floor(shotFps * 100 + 0.5) or 0
   sharedState.handle = sharedHandle or 0
   sharedState.frameIndex = math.floor(frameIndex or 0)
   sharedState.gamma = previewGamma

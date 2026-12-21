@@ -402,6 +402,12 @@ float4 PSWarp(VSOut i) : SV_Target {
             public void Dispose() { Srv?.Dispose(); Tex?.Dispose(); Srv = null; Tex = null; W = 0; H = 0; Mips = 0; Fmt = Format.Unknown; }
         }
 
+        readonly StatsOverlay overlay = new();
+        internal string OverlayText { get; set; }
+        readonly GpuTimer timer = new();
+        public double GpuMs => timer.Milliseconds;
+        float crop = 1;
+        long lastCrop;
         D3D11Device _dev;
         DeviceContext _ctx;
         SwapChain1 _swap;
@@ -645,6 +651,7 @@ float4 PSWarp(VSOut i) : SV_Target {
         {
             string stage = "setup";
             LastErrorStage = "";
+            timer.Begin(_dev, _ctx);
             try
             {
                 _ctx.OutputMerger.SetRenderTargets(_rtv);
@@ -756,6 +763,17 @@ float4 PSWarp(VSOut i) : SV_Target {
                     if (s.EyeMixMode == EyeMixMode.CenterCamera)
                         shaderMode = s.SourceEye == 1 ? EyeMixMode.RightOnly : EyeMixMode.LeftOnly;
                     float tanH = MathF.Tan(s.OutputFovDeg * 0.5f * MathF.PI / 180f);
+                    if (s.ProtectEdges && s.EyeMixMode == EyeMixMode.CenterCamera)
+                    {
+                        float safe = CameraMath.SafeScale(s.SourceEye == 0 ? tL : tR,
+                            s.SourceEye == 0 ? d.Frame.IntrL : d.Frame.IntrR, tanH, (float)_w/_h, s.FocusDistance);
+                        long now = Environment.TickCount64;
+                        // Tighten immediately, ease out over time to avoid breathing on small movements.
+                        crop = Math.Min(safe, crop + Math.Max(0,now-lastCrop) * 0.00022f);
+                        lastCrop = now;
+                        tanH *= crop;
+                    }
+                    else crop = 1;
                     // source texels per unit tangent vs output pixels per unit tangent -> mip level that matches the scale
                     float srcPerTan = mm.W / (0.5f * ((d.Frame.IntrL.Right - d.Frame.IntrL.Left) + (d.Frame.IntrR.Right - d.Frame.IntrR.Left)));
                     float outPerTan = _w / (2f * tanH);
@@ -783,6 +801,13 @@ float4 PSWarp(VSOut i) : SV_Target {
                     _ctx.PixelShader.SetShaderResource(0, null);
                     _ctx.PixelShader.SetShaderResource(1, null);                }
 
+                if (canDraw && !string.IsNullOrEmpty(OverlayText))
+                {
+                    _ctx.OutputMerger.SetRenderTargets((RenderTargetView)null);
+                    using var target = _swap.GetBackBuffer<Texture2D>(0);
+                    overlay.Draw(_ctx,target,OverlayText,_w,_h);
+                }
+                timer.End(_ctx);
                 if (ShotPath != null)
                 {
                     stage = "screenshot";
@@ -802,6 +827,7 @@ float4 PSWarp(VSOut i) : SV_Target {
                     return false;
                 throw;
             }
+            finally { timer.End(_ctx); }
         }
 
         public string ShotPath;            // set by caller; Draw() saves the frame to this path just before Present
@@ -886,6 +912,7 @@ float4 PSWarp(VSOut i) : SV_Target {
 
         public void Dispose()
         {
+            timer.Dispose();
             try { _ctx?.ClearState(); } catch { }
             ReleaseSourceCopies();
             _samp?.Dispose(); _cb?.Dispose();

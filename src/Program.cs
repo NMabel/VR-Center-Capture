@@ -61,6 +61,7 @@ namespace VRMirrorTools
             };
             AppDomain.CurrentDomain.UnhandledException += (a, b) =>
                 Log("Fatal exception: " + b.ExceptionObject);
+            if (args.Length > 1 && args[0] == "--ui-test") return ControlTests.Run(args[1]);
             if (args.Length > 1 && args[0] == "--synthetic") return SyntheticTest.Run(args[1]);
             if (args.Length > 1 && args[0] == "--inject-game") return InjectGameCli(args);
             try { File.WriteAllText(_logPath, ""); } catch { }
@@ -101,6 +102,7 @@ namespace VRMirrorTools
             _ctl.OnResetSmoothing = () => _smooth.Reset();
             _ctl.OnReacquireMirror = () =>
             {
+                _cspShotWasConnected = false;
                 try { _vr.ReleaseMirror(); _game.Dispose(); _cspShot.Dispose(); _r?.ReleaseSourceCopies(); _smooth.Reset(); _nextGameHookTry = 0; }
                 catch (Exception ex) { Log("Mirror release failed: " + ex); }
             };
@@ -360,9 +362,7 @@ namespace VRMirrorTools
 
             bool auto = !_debugCompositorOnly && _s.Source == CaptureSource.Auto;
             bool acOnly = !_debugCompositorOnly && _s.Source == CaptureSource.AssettoCorsa;
-            if (!acOnly && _vr.Connected)
-                _vr.TryAcquireMirror(now, _r.Device, _s.Source == CaptureSource.RawEyes ||
-                    (_s.Source == CaptureSource.Auto && _s.RawEyeHookMode));
+            if (_compareDir != null && _vr.Connected) _vr.TryAcquireMirror(now, _r.Device, false);
             bool haveCsp = (auto || acOnly) && _cspShot.TryAcquire(_r.Device);
             if (_compareDir != null && !_compareDone && now > 10 && haveCsp && _vr.MirrorL != null)
             {
@@ -381,7 +381,16 @@ namespace VRMirrorTools
                 Application.Exit();
             }
             if (haveCsp && !_cspShotWasConnected)
+            {
+                if (_compareDir == null)
+                {
+                    _vr.ReleaseMirror();
+                    _game.Dispose();
+                    _r.ReleaseSourceCopies();
+                    _smooth.Reset();
+                }
                 Log($"CSP GeometryShot connected: {_cspShot.Width}x{_cspShot.Height}, frame {_cspShot.FrameIndex}");
+            }
             else if (!haveCsp && _cspShotWasConnected)
                 Log("CSP GeometryShot stopped or became stale.");
             if (!string.IsNullOrEmpty(_cspShot.LastError) && _cspShot.LastError != _cspShotLastError)
@@ -409,6 +418,10 @@ namespace VRMirrorTools
 
             bool haveGame = auto && _game.TryAcquire(_r.Device);
             if (auto) TryAttachGameHook(now, false);
+            if (haveGame && _vr.HasMirror && _compareDir == null) _vr.ReleaseMirror();
+            if (!haveGame && _compareDir == null && _vr.Connected)
+                _vr.TryAcquireMirror(now, _r.Device, _s.Source == CaptureSource.RawEyes ||
+                    (_s.Source == CaptureSource.Auto && _s.RawEyeHookMode));
             if (!haveGame && !_vr.HasMirror)
             {
                 _r.ReleaseSourceCopies();
@@ -560,10 +573,16 @@ namespace VRMirrorTools
                 _nextUi = now + 0.1;
                 var size = CspControl.Sizes[_s.CspResolution];
                 _ctl.SyncCamera(dp.CspShot, _cameraControl.Error, _cspShot.ControlEcho == CspControl.Payload(_s)
-                    && _cspShot.Width == size.W && _cspShot.Height == size.H);
+                    && _cspShot.Width == size.W && _cspShot.Height == size.H, dp.GameWarp);
+                string gpu = _r.GpuMs > 0 ? $"VMT GPU {_r.GpuMs:0.00} ms" : "VMT GPU —";
+                string camera = dp.CspShot && _cspShot.CameraFps > 0 ? $"Camera {_cspShot.CameraFps:0.#} fps   ·   " : "";
+                string metrics = $"{camera}Output {_fps:0.#} fps   ·   {gpu}";
+                _ctl.Metrics = metrics;
+                _r.OverlayText = _ctl.ShowOverlay && have ? metrics : null;
+                _ctl.Details = _r.AdapterName + (_cameraControl.Error != null ? "\r\n" + _cameraControl.Error : "");
                 if (_s.WindowMode)
                 {
-                    _ctl.StatusLabel.Text = have ? $"Windows Graphics Capture   {dp.WindowWidth} × {dp.WindowHeight}   {_fps:0} fps"
+                    _ctl.StatusLabel.Text = have ? $"Windows Graphics Capture   {dp.WindowWidth} × {dp.WindowHeight}"
                         : _window == null ? "Output black. Select a window below." : "Waiting for frames...";
                     _ctl.ReadoutLabel.Text = "";
                     return;
@@ -571,13 +590,13 @@ namespace VRMirrorTools
                 if (dp.CspShot || (_s.Source == CaptureSource.AssettoCorsa && !_debugCompositorOnly))
                 {
                     _ctl.StatusLabel.Text = have
-                        ? $"Assetto Corsa connected · CSP center camera   {_cspShot.Width} × {_cspShot.Height}   {_fps:0} fps"
+                        ? $"Assetto Corsa connected · CSP center camera   {_cspShot.Width} × {_cspShot.Height}"
                         : AcWaitingStatus(now);
                     _ctl.ReadoutLabel.Text = "";
                     return;
                 }
                 string status = _vr.HasMirror && !have
-                    ? "Waiting for tracking or the selected eye. Try Re-acquire mirror."
+                    ? "Waiting for tracking or the selected eye. Try Reconnect capture in Diagnostics."
                     : _vr.Status;
                 if (status != _lastStatus) { _lastStatus = status; Log(status); }
                 float nearZ = _s.GameNearZ > 0 ? _s.GameNearZ : _game.Near;
@@ -590,11 +609,10 @@ namespace VRMirrorTools
                           : "color only") +
                       (_s.GameNearZ > 0 || _s.GameFarZ > 0 ? " (override)" : "")
                     : (!string.IsNullOrEmpty(_gameHookStatus) ? "\r\nGame hook: " + _gameHookStatus : "");
-                string cspInfo = _cspShot.HasTexture
-                    ? $"\r\nCSP GeometryShot: {_cspShot.Width}×{_cspShot.Height} frame {_cspShot.FrameIndex} (no extra output correction)"
-                    : "";
-                _ctl.StatusLabel.Text = status + (_vr.HasMirror ? "\r\nMirror: " + _vr.MirrorInfo : "") +
-                                        gameInfo + cspInfo + "\r\nGPU: " + _r.AdapterName;
+                _ctl.StatusLabel.Text = !have ? status : dp.GameWarp ? "Game capture · centered using depth"
+                    : _game.HasTextures ? "Game capture · eye color" : _vr.MirrorInfo;
+                _ctl.Details = _r.AdapterName + "\r\n" + status + gameInfo +
+                    (_cameraControl.Error == null ? "" : "\r\n" + _cameraControl.Error);
                 if (have)
                 {
                     var rr = Pose.YawPitchRollDeg(dp.Frame.Head.Q);
