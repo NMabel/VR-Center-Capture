@@ -9,10 +9,8 @@ using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using WinRT;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
-    internal enum WindowMethod { Wgc, Legacy }
-
     // A selection is a live window identity. Never resolve a previous selection by title.
     internal sealed class WindowTarget
     {
@@ -69,7 +67,7 @@ namespace CenterCapture
             return (client.Right, client.Bottom);
         }
 
-        // WGC includes the non-client frame. Match the client-only legacy source and
+        // WGC includes the non-client frame. Crop to the client content area and
         // never sample the uninitialized padding in a frame pool during resize.
         internal ResourceRegion ClientBox(int width, int height)
         {
@@ -108,7 +106,6 @@ namespace CenterCapture
         const int StartupMs = 3000, TimeoutMs = 1000, RefreshLeadMs = 350, IdleTimeoutMs = 5000;
         readonly Device _device;
         readonly WindowTarget _target;
-        readonly WindowCaptureLegacy _legacy;
         GraphicsCaptureItem _item;
         IDirect3DDevice _winrt;
         Direct3D11CaptureFramePool _pool;
@@ -121,16 +118,14 @@ namespace CenterCapture
         long _deadline;
         bool _refreshRequested;
 
-        public WindowCapture(Device device, WindowTarget target, WindowMethod method)
+        public WindowCapture(Device device, WindowTarget target)
         {
             _device = device;
             _target = target ?? throw new ArgumentNullException(nameof(target));
             _target.Check();
             try
             {
-                if (method == WindowMethod.Legacy) _legacy = new WindowCaptureLegacy(_target);
-                else if (method == WindowMethod.Wgc) StartWgc();
-                else throw new ArgumentOutOfRangeException(nameof(method));
+                StartWgc();
                 _deadline = Environment.TickCount64 + StartupMs;
             }
             catch
@@ -180,19 +175,9 @@ namespace CenterCapture
         // The returned view is borrowed and valid only until Poll or Dispose is called again.
         public ShaderResourceView Poll(out int width, out int height)
         {
-            var size = _target.Check();
+            _target.Check();
             if (_closed) throw new InvalidOperationException("The capture session closed.");
-            if (_legacy != null)
-            {
-                if (_legacy.TryRead(size, out var pixels))
-                {
-                    var texture = Prepare(size.width, size.height);
-                    _device.ImmediateContext.UpdateSubresource(new SharpDX.DataBox(pixels, size.width * 4, 0), texture, 0);
-                    _legacy.RequestNext();
-                }
-                else if (size != (_width, _height)) DropTexture();
-            }
-            else PollWgc();
+            PollWgc();
 
             if (_closed) throw new InvalidOperationException("The capture session closed.");
             if (Environment.TickCount64 > _deadline)
@@ -279,7 +264,6 @@ namespace CenterCapture
             try { _pool?.Dispose(); } catch { }
             try { _winrt?.Dispose(); } catch { }
             _item = null; _session = null; _pool = null; _winrt = null;
-            _legacy?.Dispose();
             DropTexture();
         }
 

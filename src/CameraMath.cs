@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     internal static class CameraMath
     {
@@ -27,10 +27,32 @@ namespace CenterCapture
                 var eye = s.SourceEye == 1 ? right : left;
                 origin = Vector3.Lerp(eye, origin, Math.Clamp(s.CenterOffset, 0, 100) / 100f);
             }
+            return HeadChildCamera(headForView, origin, s);
+        }
 
+        // Tier 2 (game eye color + real depth): a single centered mono camera at
+        // the midpoint between the two eyes, fed by warping the eye views through
+        // real depth. This removes the stereo separation / parallax for spectators
+        // while still following the HMD with the same rig offset and aim. The
+        // OpenVR View nudges (Left/Right/Both mm) do not apply here; use the rig.
+        internal static Pose GameOutputCamera(HmdFrame frame, Pose headForView, Settings s)
+        {
+            var origin = (frame.EyeToHeadL.P + frame.EyeToHeadR.P) * 0.5f;
+            var parent = new Pose { Q = headForView.Q, P = headForView.Apply(origin) };
+            var rig = CameraRig.LocalPose(s);
+            if (rig.P == Vector3.Zero && rig.Q == Quaternion.Identity) return parent;
+            return Pose.Mul(parent, rig);
+        }
+
+        static Pose HeadChildCamera(Pose headForView, Vector3 eyeOrigin, Settings s)
+        {
             // Output axes follow the head, even on headsets with canted eyes.
             var nudge = new Vector3(s.CenterNudgeXmm, s.CenterNudgeYmm, 0) * 0.001f;
-            return new Pose { Q = headForView.Q, P = headForView.Apply(origin + nudge) };
+            var parent = new Pose { Q = headForView.Q, P = headForView.Apply(eyeOrigin + nudge) };
+            // The rig is a child of the HMD parent: local offset/rotation, constrained per axis.
+            var rig = CameraRig.LocalPose(s);
+            if (rig.P == Vector3.Zero && rig.Q == Quaternion.Identity) return parent;
+            return Pose.Mul(parent, rig);
         }
     }
 }

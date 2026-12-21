@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     /// <summary>The clean mirror window. Double-click toggles borderless.</summary>
     public class OutputForm : Form
@@ -17,7 +17,7 @@ namespace CenterCapture
 
         public OutputForm()
         {
-            Text = "VR Center Capture - OUTPUT";
+            Text = "VR Mirror Tools - OUTPUT";
             BackColor = Color.Black;
             StartPosition = FormStartPosition.Manual;
             Location = new Point(80, 60);

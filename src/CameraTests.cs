@@ -3,7 +3,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     internal static class CameraTests
     {
@@ -64,6 +64,29 @@ namespace CenterCapture
             s.EyeMixMode = EyeMixMode.Blend;
             Expect(1, 50, 2, 3, -10);
 
+            // Tier 2 always renders one centred mono camera from both eyes:
+            // stereo eye-mix, centre-offset and OpenVR view nudge settings must
+            // not move it; only the Camera rig applies.
+            s.EyeMixMode = EyeMixMode.Stitch;
+            s.SourceEye = 1;
+            s.CenterOffset = 0;
+            s.RightXmm = 125;
+            s.RightYmm = -60;
+            var gameCam = CameraMath.GameOutputCamera(frame, view, s);
+            var midExpected = view.P + new Vector3(-10, 3, -2) * 0.001f;
+            Check(Vector3.Distance(gameCam.P, midExpected) < 1e-5f && gameCam.Q == view.Q,
+                "Tier 2 centred camera ignores eye mix and view nudge");
+            s.RightXmm = s.RightYmm = 0;
+            s.CameraOffsetXmm = 100;
+            s.CameraOffsetYmm = 50;
+            s.CameraOffsetZmm = 25;
+            var rigged = CameraMath.GameOutputCamera(frame, view, s);
+            // local midpoint (2,3,-10) mm + rig (+X 100, +Y 50, forward 25 = -25 Z) mm,
+            // yawed 90 deg: (x,y,z)->(z,y,-x)
+            var rigExpected = view.P + new Vector3(-35, 53, -102) * 0.001f;
+            Check(Vector3.Distance(rigged.P, rigExpected) < 1e-5f,
+                "Tier 2 centred camera follows camera rig offset");
+
             var migrated = Settings.Parse("""{"EyeMixMode":3,"CenterNudgeXmm":4.5,"CenterNudgeYmm":-6}""");
             Check(migrated.EyeMixMode == EyeMixMode.CenterCamera && migrated.SourceEye == 1 &&
                   migrated.CenterOffset == 100 && migrated.CenterNudgeXmm == 4.5f && migrated.CenterNudgeYmm == -6,
@@ -75,17 +98,58 @@ namespace CenterCapture
             migrated.EyeMixMode = EyeMixMode.Blend;
             Check(migrated.CenterNudgeXmm == 4.5f && migrated.CenterNudgeYmm == -6, "shared stereo migration");
             migrated.CenterNudgeXmm = -80;
-            migrated.WindowMode = migrated.LegacyCapture = true;
+            migrated.WindowMode = true;
             migrated.WindowZoom = 150;
             var saved = Settings.Parse(JsonSerializer.Serialize(migrated));
-            Check(saved.WindowMode && saved.LegacyCapture && saved.WindowZoom == 150 &&
+            Check(saved.WindowMode && saved.WindowZoom == 150 &&
                   saved.EyeMixMode == EyeMixMode.Blend && saved.CenterNudgeXmm == -80, "window and stereo settings");
+            Check(new Settings().RawEyeHookMode, "raw eye hook enabled by default");
+            var camera = new Settings { CspCustomFov = true, CspFov = 80, CspFrameCap = 30, CspSceneLights = false };
+            Check(CspControl.Payload(camera) == 0x4F50, "Auto sends camera settings");
+            camera.Source = CaptureSource.AssettoCorsa;
+            Check(CspControl.Payload(camera) == 0x4F50 && CspControl.Payload(camera, true) == 0, "AC and compositor override");
+            string testChannel = @"Local\VMT_Test_" + Guid.NewGuid();
+            using (var sender = new CspControl(testChannel))
+            {
+                sender.Update(0, camera, false);
+                using var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(testChannel);
+                using var reader = map.CreateViewAccessor(0, 4);
+                Check(reader.ReadUInt32(0) == 0x56014F50, "camera control word");
+                camera.CspResolution = 3;
+                sender.Update(0.01, camera, false);
+                Check(reader.ReadUInt32(0) == 0x56624F50 && camera.OutputWidth == new Settings().OutputWidth,
+                    "independent spectator resolution");
+                foreach (var source in new[] { CaptureSource.RawEyes, CaptureSource.Compositor, CaptureSource.Window })
+                {
+                    camera.Source = source;
+                    sender.Update(0.01, camera, false);
+                    Check(reader.ReadUInt32(0) == 0x56030000, "camera paused for " + source);
+                }
+            }
+            Check(Settings.Parse("""{"WindowMode":true}""").Source == CaptureSource.Window, "legacy window source");
+            Check(Settings.Parse("""{"WindowMode":false}""").Source == CaptureSource.Auto, "legacy auto source");
+            foreach (var source in Enum.GetValues<CaptureSource>())
+                Check(Settings.Parse(JsonSerializer.Serialize(new Settings { Source = source })).Source == source,
+                    "source round trip " + source);
             saved.EyeMixMode = EyeMixMode.CenterCamera;
             saved.SourceEye = 1;
             Check(saved.CenterNudgeXmm == 250 && saved.CenterNudgeYmm == -125, "extended nudge round trip");
             var clamped = Settings.Parse("""{"CenterOffset":50,"LeftXmm":-300,"LeftYmm":300}""");
             Check(clamped.CenterOffset == 50 && clamped.CenterNudgeXmm == -250 && clamped.CenterNudgeYmm == 250,
                 "preserve offset and clamp nudges");
+
+            foreach (bool rev in new[] { false, true })
+            {
+                bool roundTrip = true;
+                foreach (float d in new[] { 0.1f, 0.25f, 0.5f, 0.7f, 1.2f, 2.5f, 6f, 25f, 100f })
+                {
+                    float z = DepthWarp.EncodeDepth(d, 0.1f, 100f, rev);
+                    float back = DepthWarp.LinearizeDepth(z, 0.1f, 100f, rev);
+                    if (MathF.Abs(back - d) > 0.001f * d) { roundTrip = false; break; }
+                }
+                Check(roundTrip, rev ? "reversed-Z depth round trip" : "forward-Z depth round trip");
+            }
+
             if (ok) report.AppendLine("Camera geometry and units PASS");
             return ok;
         }

@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build native hook (VMTHook.dll)
+        shell: pwsh
+        run: |
+          cmake -S CompositorHook -B CompositorHook/build -A x64
+          cmake --build CompositorHook/build --config Release
+
+      - name: Build VR Mirror Tools
+        run: dotnet build VRMirrorTools.csproj -c Release
+
+      - name: Verify bundled hook
+        shell: pwsh
+        run: |
+          $out = "bin/Release/net8.0-windows10.0.19041.0"
+          if (-not (Test-Path "$out/VRMirrorTools.dll")) { throw "VRMirrorTools.dll missing from build output" }
+          if (-not (Test-Path "$out/VMTHook.dll")) { throw "VMTHook.dll missing from build output" }
+
+      - name: Run self-test
+        shell: pwsh
+        run: |
+          dotnet "bin/Release/net8.0-windows10.0.19041.0/VRMirrorTools.dll" --selftest

@@ -3,6 +3,7 @@
 /.vs/
 /.vscode/
 /.test-output/
+/CompositorHook/build/
 *.user
 *.suo
 *.log
@@ -11,3 +12,6 @@
 *.pdb
 settings.json
 selftest.txt
+/dist/
+/debug/ac-vr-runs/
+__pycache__/

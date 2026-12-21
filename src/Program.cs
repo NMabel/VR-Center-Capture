@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     static class Program
     {
@@ -14,6 +14,7 @@ namespace CenterCapture
         struct NativeMessage { public IntPtr hWnd; public uint msg; public IntPtr wParam, lParam; public uint time; public int x, y; }
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
         [DllImport("user32.dll")] static extern bool PeekMessage(out NativeMessage m, IntPtr hWnd, uint min, uint max, uint remove);
+        [DllImport("kernel32.dll")] static extern bool AttachConsole(int processId);
 
         static Settings _s;
         static OutputForm _out;
@@ -24,12 +25,23 @@ namespace CenterCapture
         static int _captureGeneration;
         static bool _usingRenderTime;
         static readonly VrSource _vr = new VrSource();
+        static readonly GameEyeSource _game = new GameEyeSource();
+        static readonly CspControl _cameraControl = new CspControl();
+        static readonly CspShotSource _cspShot = new CspShotSource();
         static readonly PoseSmoother _smooth = new PoseSmoother();
         static readonly Stopwatch _clock = Stopwatch.StartNew();
         static double _nextUi, _lastFrame, _fpsT; static int _fpsN; static double _fps;
         static string _lastStatus;
+        static double _nextGameHookTry;
+        static string _gameHookStatus = "";
+        static bool _debugRawEye, _debugWarpRightPose, _debugRawLeft, _debugDepth, _debugWarpMask, _debugCompositorOnly;
+        static int _debugEyeMask = 3;
         static string _shotPath, _shotLast; static bool _perf; static double _perfT; static double _shotAt = -1; static bool _shotRequest;
-        static string _logPath = Path.Combine(Path.GetTempPath(), "VRCenterCapture.log");
+        static bool _cspShotWasConnected;
+        static string _compareDir;
+        static bool _compareDone;
+        static string _cspShotLastError = "";
+        static string _logPath = Path.Combine(Path.GetTempPath(), "VRMirrorTools.log");
 
         [STAThread]
         static int Main(string[] args)
@@ -39,8 +51,20 @@ namespace CenterCapture
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (a, b) =>
+            {
+                Log("UI exception: " + b.Exception);
+                MessageBox.Show("VR Mirror Tools hit an unexpected error:\r\n" + b.Exception.Message +
+                    "\r\n\r\nDetails were written to " + _logPath, "VR Mirror Tools",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            AppDomain.CurrentDomain.UnhandledException += (a, b) =>
+                Log("Fatal exception: " + b.ExceptionObject);
             if (args.Length > 1 && args[0] == "--synthetic") return SyntheticTest.Run(args[1]);
+            if (args.Length > 1 && args[0] == "--inject-game") return InjectGameCli(args);
             try { File.WriteAllText(_logPath, ""); } catch { }
+            HookInjector.Log = msg => Log(msg);
 
             timeBeginPeriod(1);              // accurate Sleep() for frame pacing
             _s = Settings.Load();
@@ -49,15 +73,43 @@ namespace CenterCapture
             {
                 if (args[i] == "--shot" && i + 1 < args.Length) { _shotPath = args[i + 1]; _shotAt = 5; }
                 if (args[i] == "--mode" && i + 1 < args.Length) _s.EyeMixMode = int.Parse(args[i + 1]);
+                if (args[i] == "--near" && i + 1 < args.Length) _s.GameNearZ = float.Parse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture);
+                if (args[i] == "--far" && i + 1 < args.Length) _s.GameFarZ = float.Parse(args[i + 1], System.Globalization.CultureInfo.InvariantCulture);
+                if (args[i] == "--game" && i + 1 < args.Length) _s.GameProcessName = args[i + 1].Trim();
+                if (args[i] == "--no-autogame") _s.GameAutoAttach = false;
+                if (args[i] == "--compare-sources" && i + 1 < args.Length) _compareDir = args[i + 1];
+                if (args[i] == "--raw-eye") _debugRawEye = true;
+                if (args[i] == "--warp-right") _debugWarpRightPose = true;
+                if (args[i] == "--raw-left") _debugRawLeft = true;
+                if (args[i] == "--debug-depth") _debugDepth = true;
+                if (args[i] == "--debug-mask") _debugWarpMask = true;
+                if (args[i] == "--compositor-only") _debugCompositorOnly = true;
+                if (args[i] == "--eye-mask" && i + 1 < args.Length) _debugEyeMask = int.Parse(args[i + 1]);
                 if (args[i] == "--nosmooth") _s.SmoothingEnabled = false;
                 if (args[i] == "--perf") { _perf = true; _s.VSync = false; }
+            }
+            if (_compareDir != null)
+            {
+                _s.GameAutoAttach = false;
+                _s.RawEyeHookMode = false;
+                _s.Source = CaptureSource.Auto;
             }
             _out = new OutputForm();
             _out.ClientSize = new System.Drawing.Size(_s.OutputWidth, _s.OutputHeight);
             if (_s.Borderless) _out.Borderless = true;
             _ctl = new ControlForm(_s, _out);
             _ctl.OnResetSmoothing = () => _smooth.Reset();
-            _ctl.OnReacquireMirror = () => { _vr.ReleaseMirror(); _r.ReleaseSourceCopies(); _smooth.Reset(); };
+            _ctl.OnReacquireMirror = () =>
+            {
+                try { _vr.ReleaseMirror(); _game.Dispose(); _cspShot.Dispose(); _r?.ReleaseSourceCopies(); _smooth.Reset(); _nextGameHookTry = 0; }
+                catch (Exception ex) { Log("Mirror release failed: " + ex); }
+            };
+            _ctl.OnAttachGameHook = () =>
+            {
+                _nextGameHookTry = 0;
+                try { TryAttachGameHook(_clock.Elapsed.TotalSeconds, true); }
+                catch (Exception ex) { Log("Game hook attach failed: " + ex); SetGameHookStatus("attach failed: " + ex.Message); }
+            };
             _ctl.OnMeasureRoll = () => _roll;
             _ctl.OnCaptureChange = ChangeCapture;
 
@@ -81,7 +133,7 @@ namespace CenterCapture
             try { CreateRenderer(-1); }
             catch (Exception ex)
             {
-                MessageBox.Show("Could not start Direct3D 11:\r\n" + ex, "VR Center Capture", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Could not start Direct3D 11:\r\n" + ex, "VR Mirror Tools", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
 
@@ -92,10 +144,113 @@ namespace CenterCapture
             Application.Run(_ctl);
 
             Application.Idle -= OnIdle;
-            if (_shotPath == null) _s.Save();
+            _cameraControl.Dispose();
+            if (_shotPath == null && _compareDir == null) _s.Save();
             _window?.Dispose();
+            _game.Dispose();
             _vr.Shutdown();
             _r?.Dispose();
+            return 0;
+        }
+
+        static void SetGameHookStatus(string message)
+        {
+            if (_gameHookStatus == message) return;
+            _gameHookStatus = message;
+            Log("Game hook: " + message);
+        }
+
+        static void TryAttachGameHook(double now, bool force)
+        {
+            if (_s.Source != CaptureSource.Auto || _debugCompositorOnly) return;
+            if (!force && !_s.GameAutoAttach) return;
+            if (_game.HasTextures)
+            {
+                if (_gameHookStatus.Length != 0) SetGameHookStatus("");
+                return;
+            }
+            if (!force && now < _nextGameHookTry) return;
+            _nextGameHookTry = now + 2.0;
+
+            int pid = 0;
+            string where = "";
+            string wanted = (_s.GameProcessName ?? "").Trim();
+            if (wanted.Length > 0)
+            {
+                if (!int.TryParse(wanted, out pid) && !HookInjector.TryGetPidByName(wanted, out pid))
+                {
+                    SetGameHookStatus("waiting for process '" + wanted + "'");
+                    return;
+                }
+                if (!HookInjector.IsProcessAlive(pid))
+                {
+                    SetGameHookStatus("waiting for process '" + wanted + "'");
+                    return;
+                }
+                where = wanted;
+            }
+            if (pid == 0 && _vr.SceneProcessId > 0 && HookInjector.IsProcessAlive(_vr.SceneProcessId))
+            {
+                pid = _vr.SceneProcessId;
+                where = "OpenVR scene PID " + pid;
+            }
+            if (pid == 0 && _game.ProcessId > 0 && HookInjector.IsProcessAlive(_game.ProcessId))
+            {
+                pid = _game.ProcessId;
+                where = "PID " + pid;
+            }
+            if (pid == 0)
+            {
+                if (!_vr.Connected)
+                {
+                    SetGameHookStatus("waiting for OpenVR runtime/game");
+                    return;
+                }
+                if (_vr.SceneProcessId <= 0)
+                {
+                    SetGameHookStatus("waiting for OpenVR scene application");
+                    return;
+                }
+            }
+            if (pid == 0 && HookInjector.TryFindGameProcess(0, out int found, out string foundDesc))
+            {
+                pid = found;
+                where = foundDesc;
+            }
+            if (pid == 0)
+            {
+                SetGameHookStatus("waiting for a D3D11 VR game");
+                return;
+            }
+            if (HookInjector.IsModuleLoaded(pid, HookInjector.GameHookDllName))
+            {
+                SetGameHookStatus("attached to " + where + "; waiting for game eye textures");
+                return;
+            }
+            SetGameHookStatus("attaching to " + where + "...");
+            if (HookInjector.EnsureGameInjected(pid, out string error))
+            {
+                _nextGameHookTry = now + 3.0;
+                SetGameHookStatus("attached to " + where + "; waiting for game eye textures");
+            }
+            else SetGameHookStatus("attach failed for " + where + ": " + error);
+        }
+
+        static int InjectGameCli(string[] args)
+        {
+            AttachConsole(-1);
+            HookInjector.Log = msg => { try { Console.WriteLine(msg); } catch { } Log(msg); };
+            string target = args[1];
+            if (!int.TryParse(target, out int pid) && !HookInjector.TryGetPidByName(target, out pid))
+            {
+                HookInjector.Log("No running process matches '" + target + "'.");
+                return 1;
+            }
+            if (!HookInjector.EnsureGameInjected(pid, out string error))
+            {
+                HookInjector.Log(error);
+                return 1;
+            }
             return 0;
         }
 
@@ -107,6 +262,7 @@ namespace CenterCapture
         static void CreateRenderer(int adapter)
         {
             _vr.ReleaseMirror();
+            _game.Dispose();
             _r?.Dispose();
             _r = null;
             var cs = _out.ClientSize;
@@ -142,6 +298,10 @@ namespace CenterCapture
             previous?.Dispose();
             _r?.ReleaseSourceCopies();
             _vr.Shutdown();
+            _game.Dispose();
+            _cspShot.Dispose();
+            _cspShotWasConnected = false;
+            _gameHookStatus = "";
         }
 
         static void ChangeCapture(WindowTarget target)
@@ -152,12 +312,12 @@ namespace CenterCapture
             if (!_s.Save())
             {
                 MessageBox.Show(_ctl, "Could not save the source. Check the selected source before streaming next time.",
-                    "VR Center Capture", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    "VR Mirror Tools", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             if (!_s.WindowMode || target == null) return;
             try
             {
-                _window = new WindowCapture(_r.Device, target, _s.LegacyCapture ? WindowMethod.Legacy : WindowMethod.Wgc);
+                _window = new WindowCapture(_r.Device, target);
             }
             catch (Exception ex) { WindowFailed(ex); }
         }
@@ -176,6 +336,20 @@ namespace CenterCapture
             }));
         }
 
+        static double _nextAcCheck;
+        static string _acStatus;
+        static string AcWaitingStatus(double now)
+        {
+            if (_acStatus == null || now >= _nextAcCheck)
+            {
+                _nextAcCheck = now + 1;
+                _acStatus = HookInjector.TryGetPidByName("acs", out int pid)
+                    ? $"Assetto Corsa detected (PID {pid}). Waiting for VRMirrorCenterShot. Check that the Lua app is active."
+                    : "Looking for Assetto Corsa (acs.exe)… Start a driving session.";
+            }
+            return _acStatus;
+        }
+
         static bool ReadMirror(double now, DrawParams dp, out Pose smoothHead)
         {
             smoothHead = default;
@@ -184,8 +358,58 @@ namespace CenterCapture
             if (_vr.Connected && _vr.PreferredAdapter >= 0 && _vr.PreferredAdapter != _r.AdapterIndex)
                 CreateRenderer(_vr.PreferredAdapter);
 
-            if (_vr.Connected) _vr.TryAcquireMirror(now, _r.Device);
-            if (!_vr.HasMirror)
+            bool auto = !_debugCompositorOnly && _s.Source == CaptureSource.Auto;
+            bool acOnly = !_debugCompositorOnly && _s.Source == CaptureSource.AssettoCorsa;
+            if (!acOnly && _vr.Connected)
+                _vr.TryAcquireMirror(now, _r.Device, _s.Source == CaptureSource.RawEyes ||
+                    (_s.Source == CaptureSource.Auto && _s.RawEyeHookMode));
+            bool haveCsp = (auto || acOnly) && _cspShot.TryAcquire(_r.Device);
+            if (_compareDir != null && !_compareDone && now > 10 && haveCsp && _vr.MirrorL != null)
+            {
+                _compareDone = true;
+                try
+                {
+                    Directory.CreateDirectory(_compareDir);
+                    string cspInfo = _r.SaveRawSource(_cspShot.Color, Path.Combine(_compareDir, "csp-raw.png"));
+                    string eyeInfo = _r.SaveRawSource(_vr.MirrorL, Path.Combine(_compareDir, "steamvr-left-raw.png"));
+                    File.WriteAllText(Path.Combine(_compareDir, "metadata.txt"),
+                        $"UTC={DateTime.UtcNow:O}\nCSP frame={_cspShot.FrameIndex} {cspInfo}\nSteamVR mirror left: {eyeInfo}\n" +
+                        "Copies are sequential, not synchronized. Mirror can include SteamVR overlays and is not necessarily the game's submitted eye image.\n");
+                    Log("Source comparison saved to " + _compareDir);
+                }
+                catch (Exception ex) { Log("Source comparison failed: " + ex); }
+                Application.Exit();
+            }
+            if (haveCsp && !_cspShotWasConnected)
+                Log($"CSP GeometryShot connected: {_cspShot.Width}x{_cspShot.Height}, frame {_cspShot.FrameIndex}");
+            else if (!haveCsp && _cspShotWasConnected)
+                Log("CSP GeometryShot stopped or became stale.");
+            if (!string.IsNullOrEmpty(_cspShot.LastError) && _cspShot.LastError != _cspShotLastError)
+            {
+                _cspShotLastError = _cspShot.LastError;
+                Log("CSP GeometryShot: " + _cspShotLastError);
+            }
+            _cspShotWasConnected = haveCsp;
+            if (acOnly && !haveCsp) return false;
+            if (haveCsp)
+            {
+                // CSP already rendered a mono tracked-head view. Present it
+                // directly; do not reproject or sample either HMD eye texture.
+                dp.CspShot = true;
+                dp.SrvL = _cspShot.Color;
+                dp.HaveL = dp.SrvL != null;
+                dp.SrcSrgb = _cspShot.ColorIsSrgb;
+                dp.SrcWidth = _cspShot.Width;
+                dp.SrcHeight = _cspShot.Height;
+                dp.CspGamma = _cspShot.Gamma;
+                dp.CspWhitePoint = _cspShot.WhitePoint;
+                dp.CspLcsAware = _cspShot.LcsAware;
+                return dp.HaveL;
+            }
+
+            bool haveGame = auto && _game.TryAcquire(_r.Device);
+            if (auto) TryAttachGameHook(now, false);
+            if (!haveGame && !_vr.HasMirror)
             {
                 _r.ReleaseSourceCopies();
                 _smooth.Reset();
@@ -199,6 +423,54 @@ namespace CenterCapture
                 _roll = PoseSmoother.MeasureRollDeg(frame.Head.Q);
             dp.Frame = frame;
             dp.OutputCamera = CameraMath.OutputCamera(frame, smoothHead, _s);
+
+            if (haveGame)
+            {
+                // Tier 2: the injected game hook owns the real eye color + scene depth.
+                dp.SrvL = _game.ColorLeft;
+                dp.SrvR = _game.ColorRight;
+                dp.HaveL = dp.SrvL != null;
+                dp.HaveR = dp.SrvR != null;
+                dp.SrcSrgb = _game.ColorIsSrgb;
+                if (_debugRawEye || _debugRawLeft)
+                {
+                    dp.SrvL = _debugRawLeft ? _game.ColorLeft : null;
+                    dp.SrvR = _debugRawLeft ? null : _game.ColorRight;
+                    dp.HaveL = dp.SrvL != null;
+                    dp.HaveR = dp.SrvR != null;
+                    dp.OutputCamera = Pose.Mul(frame.Head, _debugRawLeft ? frame.EyeToHeadL : frame.EyeToHeadR);
+                    return dp.HaveL || dp.HaveR;
+                }
+                if (_game.DepthEnabled)
+                {
+                    dp.GameWarp = true;
+                    // One centered mono view built from both eyes through real
+                    // depth: no stereo eye offset and no parallax for spectators.
+                    dp.OutputCamera = CameraMath.GameOutputCamera(frame, smoothHead, _s);
+                    if (_debugWarpRightPose)
+                        dp.OutputCamera = Pose.Mul(frame.Head, frame.EyeToHeadR);
+                    if (_debugDepth)
+                        dp.OutputCamera = Pose.Mul(frame.Head, frame.EyeToHeadR);
+                    dp.EyeMask = _debugEyeMask;
+                    dp.DebugDepth = _debugDepth;
+                    dp.DebugWarpMask = _debugWarpMask;
+                    dp.DepthL = _game.DepthLeft;
+                    dp.DepthR = _game.DepthRight;
+                    dp.DepthDoubleWide = _game.DepthDoubleWide;
+                    dp.DepthReversedZ = _game.DepthReversedZ;
+                    dp.NearZ = _s.GameNearZ > 0 ? _s.GameNearZ : _game.Near;
+                    dp.FarZ = _s.GameFarZ > 0 ? _s.GameFarZ : _game.Far;
+                    if (!(dp.FarZ > dp.NearZ) || !(dp.NearZ > 0))
+                    {
+                        dp.NearZ = _game.Near > 0 ? _game.Near : 0.1f;
+                        dp.FarZ = _game.Far > dp.NearZ ? _game.Far : 1000f;
+                    }
+                    dp.SrcWidth = _game.Width;
+                    dp.SrcHeight = _game.Height;
+                }
+                return dp.HaveL && dp.HaveR;
+            }
+
             // Pure eye views never borrow pixels from the opposite eye.
             bool single = _s.EyeMixMode == EyeMixMode.CenterCamera && _s.CenterOffset == 0;
             dp.SrvL = single && _s.SourceEye == 1 ? null : _vr.MirrorL;
@@ -217,6 +489,7 @@ namespace CenterCapture
         static void Tick()
         {
             double now = _clock.Elapsed.TotalSeconds;
+            _cameraControl.Update(now, _s, _debugCompositorOnly);
             if (!_s.WindowMode && (_out.WindowState == FormWindowState.Minimized || _out.ClientSize.Width < 4))
             {
                 Thread.Sleep(50);
@@ -249,7 +522,7 @@ namespace CenterCapture
 
             if (_r.ShotPath == null && (_shotRequest || (_shotAt >= 0 && now > _shotAt && have)))
             {
-                _shotLast = _shotPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "VRCenterCapture", "frame_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png");
+                _shotLast = _shotPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "VRMirrorTools", "frame_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png");
                 _shotRequest = false; _shotAt = -1;
                 _r.ShotPath = _shotLast;
             }
@@ -261,7 +534,7 @@ namespace CenterCapture
             catch (Exception ex)
             {
                 if (_s.WindowMode && _window != null) WindowFailed(ex);
-                else { Log("Draw failed: " + ex.Message); StopCapture(); Thread.Sleep(100); }
+                else { Log("Draw failed (" + _r.LastErrorStage + "): " + ex.Message); StopCapture(); Thread.Sleep(100); }
                 return;
             }
 
@@ -285,11 +558,21 @@ namespace CenterCapture
             if (now >= _nextUi)
             {
                 _nextUi = now + 0.1;
+                var size = CspControl.Sizes[_s.CspResolution];
+                _ctl.SyncCamera(dp.CspShot, _cameraControl.Error, _cspShot.ControlEcho == CspControl.Payload(_s)
+                    && _cspShot.Width == size.W && _cspShot.Height == size.H);
                 if (_s.WindowMode)
                 {
-                    string method = _s.LegacyCapture ? "Legacy" : "Modern";
-                    _ctl.StatusLabel.Text = have ? $"{method}   {dp.WindowWidth} × {dp.WindowHeight}   {_fps:0} fps"
+                    _ctl.StatusLabel.Text = have ? $"Windows Graphics Capture   {dp.WindowWidth} × {dp.WindowHeight}   {_fps:0} fps"
                         : _window == null ? "Output black. Select a window below." : "Waiting for frames...";
+                    _ctl.ReadoutLabel.Text = "";
+                    return;
+                }
+                if (dp.CspShot || (_s.Source == CaptureSource.AssettoCorsa && !_debugCompositorOnly))
+                {
+                    _ctl.StatusLabel.Text = have
+                        ? $"Assetto Corsa connected · CSP center camera   {_cspShot.Width} × {_cspShot.Height}   {_fps:0} fps"
+                        : AcWaitingStatus(now);
                     _ctl.ReadoutLabel.Text = "";
                     return;
                 }
@@ -297,8 +580,21 @@ namespace CenterCapture
                     ? "Waiting for tracking or the selected eye. Try Re-acquire mirror."
                     : _vr.Status;
                 if (status != _lastStatus) { _lastStatus = status; Log(status); }
+                float nearZ = _s.GameNearZ > 0 ? _s.GameNearZ : _game.Near;
+                float farZ = _s.GameFarZ > 0 ? _s.GameFarZ : _game.Far;
+                string gameInfo = _game.HasTextures
+                    ? $"\r\nGame capture: PID {_game.ProcessId} {_game.Width}×{_game.Height} " +
+                      (_game.DepthEnabled
+                          ? $"{(_game.DepthDoubleWide ? "stereo depth" : "per-eye depth")} {nearZ:0.###}–{farZ:0.#}" +
+                            (_game.DepthReversedZ ? " revZ" : "")
+                          : "color only") +
+                      (_s.GameNearZ > 0 || _s.GameFarZ > 0 ? " (override)" : "")
+                    : (!string.IsNullOrEmpty(_gameHookStatus) ? "\r\nGame hook: " + _gameHookStatus : "");
+                string cspInfo = _cspShot.HasTexture
+                    ? $"\r\nCSP GeometryShot: {_cspShot.Width}×{_cspShot.Height} frame {_cspShot.FrameIndex} (no extra output correction)"
+                    : "";
                 _ctl.StatusLabel.Text = status + (_vr.HasMirror ? "\r\nMirror: " + _vr.MirrorInfo : "") +
-                                        "\r\nGPU: " + _r.AdapterName;
+                                        gameInfo + cspInfo + "\r\nGPU: " + _r.AdapterName;
                 if (have)
                 {
                     var rr = Pose.YawPitchRollDeg(dp.Frame.Head.Q);
@@ -348,6 +644,11 @@ namespace CenterCapture
             if (Math.Sqrt(sdOut / n) > 0.5 * Math.Sqrt(sdRaw / n)) { ok = false; sb.AppendLine("smoother not reducing jitter"); }
             ok &= CameraTests.Run(sb);
             ok &= PoseTests.Run(sb);
+            ok &= RigMaskTests.Run(sb);
+            if (!GameEyeSource.VerifyLayout(out string layoutErr)) { ok = false; sb.AppendLine("game header layout: " + layoutErr); }
+            if (!CspShotSource.VerifyLayout(out string cspLayoutErr)) { ok = false; sb.AppendLine("CSP shot header layout: " + cspLayoutErr); }
+            if (!Renderer.VerifyShaders(out string shaderErr)) { ok = false; sb.AppendLine("shader compile: " + shaderErr); }
+            if (HookInjector.ResolveLoadLibrary() == IntPtr.Zero) { ok = false; sb.AppendLine("Hook injector could not resolve LoadLibraryW"); }
             sb.AppendLine(ok ? "SELFTEST PASS" : "SELFTEST FAIL");
             Console.Write(sb.ToString());
             return ok ? 0 : 1;

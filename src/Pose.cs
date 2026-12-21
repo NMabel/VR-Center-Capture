@@ -2,7 +2,7 @@ using System;
 using System.Numerics;
 using Valve.VR;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     /// <summary>Rigid transform: p_parent = Q * p_local + P  (OpenVR convention: +X right, +Y up, -Z forward).</summary>
     public struct Pose

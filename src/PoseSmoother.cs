@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     /// <summary>
     /// Adaptive low-pass ("One Euro" style) filter on the HMD pose.

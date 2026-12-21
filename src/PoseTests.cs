@@ -2,7 +2,7 @@ using System;
 using System.Numerics;
 using System.Text;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     internal static class PoseTests
     {

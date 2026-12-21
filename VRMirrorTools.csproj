@@ -1,0 +1,84 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseAppHost>false</UseAppHost>
+    <Version>0.3.0-beta.1</Version>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <RootNamespace>VRMirrorTools</RootNamespace>
+    <AssemblyName>VRMirrorTools</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS0649;CS0169;CS0414;CS8981;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
+    <PackageReference Include="SharpDX.D3DCompiler" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
+    <PackageReference Include="System.Net.Http" Version="4.3.4" />
+    <PackageReference Include="System.Text.RegularExpressions" Version="4.3.1" />
+  </ItemGroup>
+
+  <!-- Keep binaries out of the repository. Match Valve's checked-in C# bindings. -->
+  <PropertyGroup>
+    <OpenVRDir>$(BaseIntermediateOutputPath)openvr/2.15.6</OpenVRDir>
+    <OpenVRFile>$(OpenVRDir)/openvr_api.dll</OpenVRFile>
+    <NativeHookDll>CompositorHook\build\Release\VMTHook.dll</NativeHookDll>
+    <NativeGameHookDll>CompositorHook\build\Release\GameCaptureHook.dll</NativeGameHookDll>
+    <CMakeExe Condition="'$(CMakeExe)' == '' and Exists('$(MSBuildProgramFiles32)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe')">$(MSBuildProgramFiles32)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe</CMakeExe>
+    <CMakeExe Condition="'$(CMakeExe)' == ''">cmake</CMakeExe>
+  </PropertyGroup>
+  <Target Name="PrepareOpenVR" BeforeTargets="PrepareForBuild">
+    <DownloadFile SourceUrl="https://raw.githubusercontent.com/ValveSoftware/openvr/v2.15.6/bin/win64/openvr_api.dll" DestinationFolder="$(OpenVRDir)" Condition="!Exists('$(OpenVRFile)')" />
+    <GetFileHash Files="$(OpenVRFile)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="OpenVRHash" />
+    </GetFileHash>
+    <Error Condition="'$(OpenVRHash)' != 'BAB8AC6EF64E68A9CA53315B0014D131088584B2EFDFA6DB511D67EC03CFCB4A'" Text="OpenVR checksum mismatch. Remove $(OpenVRFile) and rebuild." />
+  </Target>
+
+  <!-- Build the native hook on demand when it is missing or its sources changed. -->
+  <ItemGroup>
+    <NativeHookSources Include="CompositorHook\src\**\*.cpp;CompositorHook\src\**\*.h;CompositorHook\CMakeLists.txt" />
+  </ItemGroup>
+  <Target Name="BuildNativeHook" BeforeTargets="PrepareForBuild"
+          Condition="'$(SkipNativeHookBuild)' != 'true'"
+          Inputs="@(NativeHookSources)" Outputs="$(NativeHookDll);$(NativeGameHookDll)">
+    <Exec Command="&quot;$(CMakeExe)&quot; -S CompositorHook -B CompositorHook\build -A x64" />
+    <Exec Command="cmd /c &quot;&quot;$(CMakeExe)&quot; --build CompositorHook\build --config Release --target VMTHook GameCaptureHook VMTInjector &gt; &quot;$(IntermediateOutputPath)native_build.log&quot; 2&gt;&amp;1&quot;"
+          IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="NativeBuildExitCode" />
+    </Exec>
+    <Warning Condition="'$(NativeBuildExitCode)' != '' and '$(NativeBuildExitCode)' != '0'"
+             Text="Native hook build did not complete (is SteamVR or a game still running with GameCaptureHook.dll/VMTHook.dll loaded?). See $(IntermediateOutputPath)native_build.log. Keeping the hook binaries already next to the app; close the game/SteamVR and rebuild to update them." />
+  </Target>
+
+  <Target Name="CopyNativeHook" AfterTargets="Build">
+    <!-- SteamVR / a running game keeps hook DLLs loaded; do not fail the app build in that case. -->
+    <Copy SourceFiles="$(NativeHookDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          ContinueOnError="WarnAndContinue" />
+    <Copy SourceFiles="$(NativeGameHookDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"
+          Condition="'$(NativeBuildExitCode)' == '' or '$(NativeBuildExitCode)' == '0'"
+          ContinueOnError="WarnAndContinue" />
+    <ItemGroup>
+      <FileWrites Include="$(OutDir)VMTHook.dll" />
+      <FileWrites Include="$(OutDir)GameCaptureHook.dll" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <None Include="$(OpenVRFile)" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="LICENSE-openvr.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

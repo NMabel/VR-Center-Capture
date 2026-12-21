@@ -4,7 +4,7 @@ using System.Text;
 using SharpDX.Direct3D11;
 using Valve.VR;
 
-namespace CenterCapture
+namespace VRMirrorTools
 {
     public struct EyeIntrinsics
     {
@@ -27,8 +27,11 @@ namespace CenterCapture
         CVRCompositor _comp;
         readonly TrackedDevicePose_t[] _render = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
         readonly TrackedDevicePose_t[] _game = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-        double _nextConnectTry, _nextMirrorTry;
+        readonly RawEyeSource _rawEyes = new RawEyeSource();
+        double _nextConnectTry, _nextMirrorTry, _nextInjectTry, _nextPidCheck, _nextScenePid;
+        int _compositorPid;
         IntPtr _srvPtrL, _srvPtrR;
+        bool _usingRawHook;
 
         public ShaderResourceView MirrorL { get; private set; }
         public ShaderResourceView MirrorR { get; private set; }
@@ -39,6 +42,8 @@ namespace CenterCapture
         public bool Connected => _sys != null;
         public bool HasMirror => MirrorL != null || MirrorR != null;
         public int PreferredAdapter { get; private set; } = -1;
+        /// <summary>PID of the VR application currently rendering the OpenVR scene, or 0.</summary>
+        public int SceneProcessId { get; private set; }
 
         /// <summary>Call every frame. Handles (re)connecting to SteamVR and its quit events.</summary>
         public void Update(double now)
@@ -62,6 +67,12 @@ namespace CenterCapture
                     return;
                 }
             }
+            if (now >= _nextScenePid)
+            {
+                _nextScenePid = now + 1.0;
+                try { SceneProcessId = (int)OpenVR.Applications.GetCurrentSceneProcessId(); }
+                catch { SceneProcessId = 0; }
+            }
         }
 
         void TryConnect()
@@ -80,6 +91,8 @@ namespace CenterCapture
                 return;
             }
             _sys = sys;
+            try { SceneProcessId = (int)OpenVR.Applications.GetCurrentSceneProcessId(); }
+            catch { SceneProcessId = 0; }
             _comp = OpenVR.Compositor;
             if (_comp == null)
             {
@@ -101,6 +114,7 @@ namespace CenterCapture
 
             Status = "Connected to OpenVR (" + HmdName + ")";
             _nextMirrorTry = 0;
+            _nextScenePid = 0;
         }
 
         void Disconnect(string status)
@@ -108,14 +122,94 @@ namespace CenterCapture
             ReleaseMirror();
             try { OpenVR.Shutdown(); } catch { }
             _sys = null; _comp = null;
+            SceneProcessId = 0;
             Status = status;
             _nextConnectTry = 0;
         }
 
-        /// <summary>Ask the compositor for its per-eye mirror textures (the same images the SteamVR "VR View" shows).</summary>
-        public bool TryAcquireMirror(double now, Device dev)
+        /// <summary>Ask the compositor for its per-eye mirror textures, or read pre-overlay raw eyes from VMTHook.</summary>
+        public bool TryAcquireMirror(double now, Device dev, bool useRawHook = false)
         {
             if (_comp == null) return false;
+
+            if (_usingRawHook != useRawHook)
+            {
+                ReleaseMirror();
+                _usingRawHook = useRawHook;
+            }
+
+            if (useRawHook)
+            {
+                // Refresh the compositor PID periodically so a SteamVR restart is noticed
+                // even while we still hold the previous shared-memory mapping.
+                if (now >= _nextPidCheck)
+                {
+                    _nextPidCheck = now + 1.0;
+                    int previousPid = _compositorPid;
+                    _compositorPid = HookInjector.TryGetCompositorPid(out int currentPid) ? currentPid : 0;
+                    if (_compositorPid != previousPid)
+                    {
+                        _rawEyes.Dispose();
+                        _nextInjectTry = 0;
+                    }
+                }
+
+                ShaderResourceView rawL = null, rawR = null;
+                int w = 0, h = 0;
+                bool acquired = _compositorPid != 0 &&
+                    _rawEyes.TryAcquireEyes(dev, out rawL, out rawR, out w, out h);
+                if (acquired && _rawEyes.CompositorPid != 0 && _rawEyes.CompositorPid != _compositorPid)
+                {
+                    // Stale section from a previous compositor process.
+                    _rawEyes.Dispose();
+                    _nextPidCheck = 0;
+                    _nextInjectTry = 0;
+                    acquired = false;
+                }
+
+                if (acquired)
+                {
+                    MirrorL = rawL;
+                    MirrorR = rawR;
+                    var fmt = rawL.Description.Format;
+                    MirrorIsSrgb = fmt.ToString().IndexOf("SRgb", StringComparison.OrdinalIgnoreCase) >= 0;
+                    MirrorInfo = $"{w}x{h} {fmt} (Raw Hook)";
+                    Status = "Capturing " + HmdName + " raw eyes (no overlays)";
+                    return true;
+                }
+
+                MirrorL = MirrorR = null;
+                MirrorInfo = "";
+                if (_compositorPid == 0)
+                {
+                    if (now >= _nextInjectTry)
+                    {
+                        _nextInjectTry = now + 2.0;
+                        Status = "Waiting for SteamVR compositor (vrcompositor.exe)...";
+                    }
+                    return false;
+                }
+
+                if (now >= _nextInjectTry)
+                {
+                    _nextInjectTry = now + 2.0;
+                    if (_rawEyes.IsConnected && _rawEyes.CompositorPid == _compositorPid &&
+                        HookInjector.IsHookLoaded(_compositorPid))
+                    {
+                        Status = "Raw eye hook attached; waiting for the VR application's eye textures...";
+                    }
+                    else
+                    {
+                        if (_rawEyes.IsConnected) _rawEyes.Dispose();
+                        Status = "Attaching raw eye hook to SteamVR...";
+                        Status = HookInjector.EnsureInjected(_compositorPid, out string error)
+                            ? "Raw eye hook attached; waiting for the VR application's eye textures..."
+                            : "Could not attach raw eye hook: " + error;
+                    }
+                }
+                return false;
+            }
+
             if (MirrorL != null && MirrorR != null) return true;
             if (now < _nextMirrorTry) return HasMirror;
             _nextMirrorTry = now + 1.0;
@@ -159,9 +253,14 @@ namespace CenterCapture
                 if (_srvPtrR != IntPtr.Zero) try { _comp.ReleaseMirrorTextureD3D11(_srvPtrR); } catch { }
             }
             _srvPtrL = _srvPtrR = IntPtr.Zero;
+            _rawEyes.Dispose();
             MirrorL = MirrorR = null;
             MirrorInfo = "";
             _nextMirrorTry = 0;
+            _nextInjectTry = 0;
+            _nextPidCheck = 0;
+            _compositorPid = 0;
+            _nextScenePid = 0;
         }
 
         /// <summary>The pose the game rendered the last eye images with, plus current eye geometry.</summary>
