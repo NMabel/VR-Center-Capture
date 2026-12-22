@@ -1,6 +1,6 @@
 # VR Mirror Tools (VMT)
 
-A lightweight OpenVR mirror and real-render window capture tool for streaming, recording and desktop viewing. It opens a clean **OUTPUT** window and a separate **Controls** window. The mirror works on its own. OBS or another recorder is optional.
+A Windows capture tool for OpenXR, SteamVR, Assetto Corsa and desktop windows for streaming, recording and desktop viewing. It opens a clean **OUTPUT** window and a separate **Controls** window. The mirror works on its own. OBS or another recorder is optional.
 
 ## Run
 
@@ -16,6 +16,8 @@ In **Controls → Capture → Source**, choose a feed. The choice is saved immed
 
 | Source | Output |
 | --- | --- |
+| OpenXR headset view (D3D11) | Shows the selected eye from an OpenXR game launched through VMT. |
+| OpenXR centered view (D3D11) | Reconstructs a midpoint view when both submitted views have depth. Otherwise uses a single eye aligned at the focus distance. |
 | Auto | Prefers the CSP camera, then game capture, then the VR mirror. |
 | Assetto Corsa (CSP center camera) | Looks for a driving session and connects to the VRMirrorCenterShot shared texture. Stays black while waiting and reconnects after restart. No game DLL injection required. |
 | VR view (raw eyes) | Uses the SteamVR raw eye hook before overlays, even while CSP is publishing. |
@@ -53,7 +55,20 @@ This copies the real rendered frames with **Windows Graphics Capture**, so it ne
 
 Window mode starts black each session. Opening the list stops capture. Keep the captured window visible and unminimized. If the target closes, is minimized, blocks capture or stops supplying frames, the output goes black on detection. A stalled feed can take a few seconds to detect. Switching back to OpenVR requires your confirmation. Some apps silently return black frames or draw their own overlays inside the selected window.
 
-## Controls in v0.4.0
+## OpenXR quick start
+
+1. Extract the complete Windows ZIP and run **Start VMT.bat**. Select **OpenXR centered view (D3D11)** in the source list. Auto keeps its original capture order.
+2. Close the game if it is already running. Choose **Launch OpenXR game…** and select its 64-bit executable. For launch arguments, run `"Start OpenXR.bat" "C:\Games\Example\Game.exe" <game arguments>` from the extracted folder. Use the game's OpenXR and D3D11 modes.
+3. Check the status in Controls. **Centered · stereo depth** uses both eye poses and depth. **No depth** uses the fallback eye and a single focus plane. **OpenXR headset view** lets you compare either eye. Switch sources without restarting the game.
+4. Switch away or exit VMT to stop requesting frames. The layer releases its capture textures when it sees the inactive request or a heartbeat timeout. Launch the game normally next time to omit the layer altogether.
+
+The launcher sets the [OpenXR loader](https://registry.khronos.org/OpenXR/specs/1.1/loader.html) environment for the child process only. It leaves the system runtime and registry alone. Launchers that restart through another process may drop these settings. Use one game and one VMT instance at a time. Only use this with titles that permit API layers.
+
+The layer reads the first supported stereo projection. Separate overlays, protected images, quad views, D3D12, Vulkan and OpenVR-only games are outside this path. Games must submit [composition depth](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrCompositionLayerDepthInfoKHR.html) for both eyes for geometric reconstruction. Engine choice alone does not determine support. Missing surfaces can leave holes around hands and cockpit edges. Reduce output FOV if borders are visible. Assetto Corsa's CSP camera remains available for a separately rendered scene.
+
+Capturing costs GPU bandwidth and memory. The layer snapshots eligible swapchains before release and packs linear RGB and depth in metres into a shared half-float stereo texture. VMT copies the eyes on the same GPU. Output resolution and FPS affect desktop rendering. They do not change the game's swapchain size or guarantee fewer copies in the game.
+
+## Controls
 
 **Camera** follows the active renderer. Choose Centered, Left eye or Right eye for VR. Centered reprojects one eye toward the midpoint at the focus distance. Objects outside that plane can still shift. The dedicated AC camera uses its own FOV and real scene render. With game depth active, VMT hides the eye alignment controls and keeps FOV, stabilization and rig adjustments.
 
@@ -113,3 +128,5 @@ run.bat --synthetic .test-output\images
 - `.github/workflows/` — CI build and self-test
 
 OpenVR bindings and runtime © Valve Corporation. See [Valve’s license](LICENSE-openvr.txt).
+
+OpenXR headers from [Khronos OpenXR-SDK release-1.1.53](https://github.com/KhronosGroup/OpenXR-SDK/tree/release-1.1.53) are bundled with LICENSE-OpenXR.txt.

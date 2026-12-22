@@ -15,6 +15,7 @@ apps = {'apps/lua/VRMirrorCenterShot/'+n: lua/n for n in
 apps['apps/python/VMT_Camera/VMT_Camera.py'] = root/'csp/python/VMT_Camera/VMT_Camera.py'
 desktop = {n: release/n for n in (
     'VRMirrorTools.dll','VRMirrorTools.deps.json','VRMirrorTools.runtimeconfig.json',
+    'VMTOpenXRLayer.dll','LICENSE-OpenXR.txt','Start OpenXR.bat','OpenXR/VMT.json',
     'GameCaptureHook.dll','VMTHook.dll','openvr_api.dll','LICENSE-openvr.txt',
     'Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll','SharpDX.dll',
     'SharpDX.Direct3D11.dll','SharpDX.D3DCompiler.dll','SharpDX.DXGI.dll',

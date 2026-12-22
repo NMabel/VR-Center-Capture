@@ -10,6 +10,20 @@ VR Mirror Tools uses a native x64 hook (`VMTHook.dll`) that attaches to SteamVR'
 - **.NET 8 SDK**
 - **Visual Studio 2022** with *Desktop development with C++* (or Build Tools for Visual Studio) and **CMake 3.20+**, plus **Git** (CMake fetches MinHook v1.3.3)
 
+## OpenXR development
+
+Include the Windows SDK with x64 fxc.exe for the packing shader. The build uses the bundled Khronos headers. A game supplies its OpenXR loader and uses its installed runtime. No global layer installation is required. See README.md for launching games.
+
+To test without a headset, close VMT and run these commands from a Visual Studio developer shell with a D3D11 hardware adapter. The test producer emulates downstream OpenXR calls and loads the built DLL. It is excluded from the distribution.
+
+```powershell
+dotnet build VRMirrorTools.csproj -c Release -o bin/xr
+cmake --build CompositorHook/build --config Release --target VMTOpenXRSmoke
+dotnet bin/xr/VRMirrorTools.dll --xr-test .test-output/xr CompositorHook/build/openxr/Release/VMTOpenXRSmoke.exe
+```
+
+For live validation, compare the headset and centered modes in a stereo D3D11 title. Check a nearby object against the background while turning your head. Verify the depth status, stop VMT, then reopen and reconnect. Check raw VR, compositor and CSP separately.
+
 ## Build
 
 From a normal terminal in the repository root:

@@ -95,3 +95,5 @@ target_compile_definitions(GameHookSmoke PRIVATE
     UNICODE
     _UNICODE
 )
+
+add_subdirectory(openxr)

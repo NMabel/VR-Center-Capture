@@ -36,10 +36,17 @@ namespace VRMirrorTools
                 form.SetSource(CaptureSource.RawEyes);
                 Snap("advanced", 2);
                 Snap("output", 1);
+                Snap("diagnostics", 3);
                 form.SetSource(CaptureSource.Window);
                 Snap("window");
                 form.SetSource(CaptureSource.Compositor);
                 Snap("compositor");
+                form.SetSource(CaptureSource.OpenXrEyes);
+                Snap("openxr-eye");
+                form.SetSource(CaptureSource.OpenXrCenter);
+                Snap("openxr-fallback");
+                form.SyncCamera(false, null, false, true);
+                Snap("openxr-depth");
                 form.SetSource(CaptureSource.AssettoCorsa);
                 form.SyncCamera(false, null, false);
                 Snap("waiting");

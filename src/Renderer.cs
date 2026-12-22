@@ -29,7 +29,7 @@ namespace VRMirrorTools
         public bool CspLcsAware;
 
         // ---- Tier 2 GPU depth warp (game eye color + real scene depth) ----
-        public bool GameWarp;
+        public bool GameWarp, OpenXrDepth;
         public ShaderResourceView DepthL, DepthR;
         public bool DepthDoubleWide, DepthReversedZ;
         public float NearZ, FarZ;
@@ -242,12 +242,16 @@ float sampleDepthUV(int eye, float u, float v) {
   float srcW = Warp0.x, srcH = Warp0.y;
   int ix = clamp((int)floor(u * srcW), 0, (int)srcW - 1);
   int iy = clamp((int)floor(v * srcH), 0, (int)srcH - 1);
+#ifdef OPENXR_METRES
+    return eye == 0 ? texDL.Load(int3(ix, iy, 0)).a : texDR.Load(int3(ix, iy, 0)).a;
+#else
   if (Warp1.w > 0.5) {
     // double-wide: left eye is the left half, right eye the right half
     int ox = (eye == 1) ? (int)srcW : 0;
     return texDL.Load(int3(ix + ox, iy, 0)).r;
   }
   return eye == 0 ? texDL.Load(int3(ix, iy, 0)).r : texDR.Load(int3(ix, iy, 0)).r;
+#endif
 }
 
 bool warpEye(int eye, float3 rayOut, float4 intr, float4 r0, float4 r1, float4 r2,
@@ -271,7 +275,11 @@ bool warpEye(int eye, float3 rayOut, float4 intr, float4 r0, float4 r1, float4 r
     float v = clamp(fy / srcH, 0.0, 1.0);
     float ndc = sampleDepthUV(eye, u, v);
     if (ndc != ndc) return false;
+#ifdef OPENXR_METRES
+    float d = ndc;
+#else
     float d = linearizeDepthG(ndc, nearZ, farZ, rev);
+#endif
     if (!(d > 0.0) || isinf(d)) return false;
 
     float stx = intr.x + u * (intr.y - intr.x);
@@ -413,7 +421,7 @@ float4 PSWarp(VSOut i) : SV_Target {
         SwapChain1 _swap;
         RenderTargetView _rtv;
         VertexShader _vs;
-        PixelShader _psFinal, _psWindow, _psCspShot, _psWarp;
+        PixelShader _psFinal, _psWindow, _psCspShot, _psWarp, _psOpenXr;
         D3D11Buffer _cb;
         SamplerState _samp;
         RasterizerState _rasterDefault, _rasterScissor;
@@ -493,9 +501,9 @@ float4 PSWarp(VSOut i) : SV_Target {
             cb.MaskB = mask.Enabled ? new Vector4(mask.ExtentX, mask.ExtentY, mask.Aspect, 0f) : default;
         }
 
-        byte[] Compile(string entry, string profile)
+        byte[] Compile(string entry, string profile, bool openXr = false)
         {
-            var r = ShaderBytecode.Compile(Hlsl, entry, profile);
+            using var r = ShaderBytecode.Compile(openXr ? "#define OPENXR_METRES 1\n" + Hlsl : Hlsl, entry, profile);
             if (r.HasErrors) throw new Exception(entry + ": " + r.Message);
             return r.Bytecode.Data;
         }
@@ -735,7 +743,11 @@ float4 PSWarp(VSOut i) : SV_Target {
                     _ctx.PixelShader.SetShaderResource(1, d.SrvR);
                     _ctx.PixelShader.SetShaderResource(2, d.DepthL);
                     _ctx.PixelShader.SetShaderResource(3, d.DepthR);
-                    try { Fullscreen(_psWarp, _rtv, _w, _h); }
+                    try
+                    {
+                        if (d.OpenXrDepth) _psOpenXr ??= new PixelShader(_dev, Compile("PSWarp", "ps_5_0", true));
+                        Fullscreen(d.OpenXrDepth ? _psOpenXr : _psWarp, _rtv, _w, _h);
+                    }
                     finally
                     {
                         _ctx.PixelShader.SetShaderResource(0, null);
@@ -920,6 +932,7 @@ float4 PSWarp(VSOut i) : SV_Target {
             _psWindow?.Dispose();
             _psCspShot?.Dispose();
             _psWarp?.Dispose();
+            _psOpenXr?.Dispose();
             _psFinal?.Dispose(); _vs?.Dispose();
             _rtv?.Dispose(); _swap?.Dispose(); _ctx?.Dispose(); _dev?.Dispose();
         }

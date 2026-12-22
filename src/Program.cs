@@ -27,6 +27,7 @@ namespace VRMirrorTools
         static readonly VrSource _vr = new VrSource();
         static readonly GameEyeSource _game = new GameEyeSource();
         static readonly CspControl _cameraControl = new CspControl();
+        static readonly OpenXrSource _xr = new();
         static readonly CspShotSource _cspShot = new CspShotSource();
         static readonly PoseSmoother _smooth = new PoseSmoother();
         static readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -51,7 +52,10 @@ namespace VRMirrorTools
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            if (args.Length == 3 && args[0] == "--xr-test") return OpenXrTests.Run(args[1],args[2]);
+            if (args.Length > 0 && args[0] == "--launch-openxr") return OpenXrLauncher.Run(args);
+            Application.SetUnhandledExceptionMode(args.Length > 0 && args[0] == "--ui-test"
+                ? UnhandledExceptionMode.ThrowException : UnhandledExceptionMode.CatchException);
             Application.ThreadException += (a, b) =>
             {
                 Log("UI exception: " + b.Exception);
@@ -103,7 +107,7 @@ namespace VRMirrorTools
             _ctl.OnReacquireMirror = () =>
             {
                 _cspShotWasConnected = false;
-                try { _vr.ReleaseMirror(); _game.Dispose(); _cspShot.Dispose(); _r?.ReleaseSourceCopies(); _smooth.Reset(); _nextGameHookTry = 0; }
+                try { _xr.Dispose(); _vr.ReleaseMirror(); _game.Dispose(); _cspShot.Dispose(); _r?.ReleaseSourceCopies(); _smooth.Reset(); _nextGameHookTry = 0; }
                 catch (Exception ex) { Log("Mirror release failed: " + ex); }
             };
             _ctl.OnAttachGameHook = () =>
@@ -150,6 +154,7 @@ namespace VRMirrorTools
             if (_shotPath == null && _compareDir == null) _s.Save();
             _window?.Dispose();
             _game.Dispose();
+            _xr.Dispose();
             _vr.Shutdown();
             _r?.Dispose();
             return 0;
@@ -263,6 +268,7 @@ namespace VRMirrorTools
 
         static void CreateRenderer(int adapter)
         {
+            _xr.Dispose();
             _vr.ReleaseMirror();
             _game.Dispose();
             _r?.Dispose();
@@ -299,6 +305,7 @@ namespace VRMirrorTools
             PresentBlack();
             previous?.Dispose();
             _r?.ReleaseSourceCopies();
+            _xr.Dispose();
             _vr.Shutdown();
             _game.Dispose();
             _cspShot.Dispose();
@@ -356,6 +363,27 @@ namespace VRMirrorTools
         {
             smoothHead = default;
             _roll = null;
+            if (_s.IsOpenXr && !_debugCompositorOnly)
+            {
+                bool center = _s.Source == CaptureSource.OpenXrCenter;
+                if (!_xr.Read(_r.Device, dp, center, out var submitted))
+                {
+                    if (_xr.Adapter >= 0 && _xr.Adapter != _r.AdapterIndex) CreateRenderer(_xr.Adapter);
+                    _smooth.Reset();
+                    return false;
+                }
+                dp.Frame = submitted;
+                smoothHead = _smooth.Process(submitted.Head, submitted.RenderTime, _s);
+                _roll = PoseSmoother.MeasureRollDeg(submitted.Head.Q);
+                dp.OutputCamera = dp.GameWarp ? CameraMath.GameOutputCamera(submitted, smoothHead, _s)
+                    : CameraMath.OutputCamera(submitted, smoothHead, _s);
+                if (!dp.GameWarp)
+                {
+                    if (_s.SourceEye == 0) { dp.HaveR = false; dp.SrvR = null; }
+                    else { dp.HaveL = false; dp.SrvL = null; }
+                }
+                return true;
+            }
             _vr.Update(now);
             if (_vr.Connected && _vr.PreferredAdapter >= 0 && _vr.PreferredAdapter != _r.AdapterIndex)
                 CreateRenderer(_vr.PreferredAdapter);
@@ -593,6 +621,12 @@ namespace VRMirrorTools
                         ? $"Assetto Corsa connected · CSP center camera   {_cspShot.Width} × {_cspShot.Height}"
                         : AcWaitingStatus(now);
                     _ctl.ReadoutLabel.Text = "";
+                    return;
+                }
+                if (_s.IsOpenXr && !_debugCompositorOnly)
+                {
+                    _ctl.StatusLabel.Text = _xr.Status;
+                    _ctl.ReadoutLabel.Text = have ? $"Pose lag {_smooth.DeviationDeg:0.0} degrees" : "";
                     return;
                 }
                 string status = _vr.HasMirror && !have

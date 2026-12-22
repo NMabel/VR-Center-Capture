@@ -1,3 +1,17 @@
+# VR Mirror Tools v0.5.1
+
+- Added **OpenXR centered view** with per-eye pose, asymmetric field of view and depth reconstruction. The spectator camera sits halfway between the submitted eyes.
+- Added a labeled single-eye approximation when either depth image is missing. Depth resumes automatically when available.
+- Kept the existing SteamVR shader path separate. Both OpenXR sources pause the Assetto Corsa camera.
+- Added a cross-process D3D11 test for image slices, depth conversion, fallback, reconnection and output pixels.
+
+# VR Mirror Tools v0.5.0
+
+- Added **OpenXR headset view**, an opt-in x64 OpenXR API layer and D3D11 texture sharing. Launch a game from Controls or Start OpenXR.bat.
+- Added capture heartbeat and GPU adapter matching. Auto, raw VR, compositor, window and CSP remain separate choices.
+
+The v0.5.1 Windows package includes both milestones. Existing v0.4.0 Assetto Corsa installations can keep their Lua and Python apps.
+
 # VR Mirror Tools v0.4.0
 
 This prerelease updates the Windows controls and Assetto Corsa camera telemetry. **Update both ZIPs** to see camera FPS alongside output FPS.

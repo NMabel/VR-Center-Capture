@@ -17,8 +17,9 @@ namespace VRMirrorTools
         public readonly Label StatusLabel = new Label { AutoSize = true, MaximumSize = new Size(475, 0), UseMnemonic = false };
         public readonly Label ReadoutLabel = new Label { AutoSize = true, Font = new Font("Consolas", 9f) };
         readonly ComboBox _source = Choices("Auto (CSP, game, then VR)", "Game / app window (real render)",
-            "Assetto Corsa (CSP center camera)", "VR view (raw eyes)", "OpenVR compositor (with overlays)");
-        readonly TabControl tabs = new() { Dock = DockStyle.Fill, Padding = new Point(18, 7) };
+            "Assetto Corsa (CSP center camera)", "VR view (raw eyes)", "OpenVR compositor (with overlays)",
+            "OpenXR headset view (D3D11)", "OpenXR centered view (D3D11)");
+        readonly TabControl tabs = new StudioTabs() { Dock = DockStyle.Fill, Padding = new Point(18, 7) };
         readonly FlowLayoutPanel camera, output, advanced, diagnostics;
         readonly Label metrics = new() { AutoSize = true, ForeColor = Color.FromArgb(13, 99, 105) };
         readonly Label remote = Note("");
@@ -35,12 +36,12 @@ namespace VRMirrorTools
         Button capture;
         WindowTarget _selection;
         Action refreshNudges;
-        static readonly Color Ink = Color.FromArgb(29, 47, 69);
-        static readonly Color Sea = Color.FromArgb(14, 98, 106);
+        static readonly Color Ink = StudioTheme.Surface;
+        static readonly Color Sea = StudioTheme.Accent;
 
         static ComboBox Choices(params string[] items)
         {
-            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 312, DropDownWidth = 350 };
+            var c = new StudioCombo { DropDownStyle = ComboBoxStyle.DropDownList, Width = 312, DropDownWidth = 350 };
             c.Items.AddRange(items);
             return c;
         }
@@ -51,12 +52,9 @@ namespace VRMirrorTools
                 Text = text,
                 AutoSize = true,
                 FlatStyle = FlatStyle.Flat,
-                ForeColor = Sea,
-                BackColor = Color.White,
                 Padding = new Padding(4, 2, 4, 2),
                 Cursor = Cursors.Hand
             };
-            b.FlatAppearance.BorderColor = Color.FromArgb(183, 202, 211);
             b.Click += (_, _) => click();
             return b;
         }
@@ -78,11 +76,11 @@ namespace VRMirrorTools
             AutoSize = true,
             MaximumSize = new Size(478, 0),
             UseMnemonic = false,
-            ForeColor = Color.FromArgb(68, 86, 104)
+            ForeColor = StudioTheme.Muted
         };
         FlowLayoutPanel Page(string name)
         {
-            var page = new TabPage(name) { AutoScroll = true, BackColor = Color.FromArgb(244, 247, 250) };
+            var page = new TabPage(name) { AutoScroll = true, BackColor = StudioTheme.Canvas };
             var flow = new FlowLayoutPanel
             {
                 AutoSize = true,
@@ -101,7 +99,7 @@ namespace VRMirrorTools
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.White,
+                BackColor = StudioTheme.Surface,
                 Padding = new Padding(12),
                 Margin = new Padding(3, 3, 3, 9),
                 ColumnCount = 3
@@ -115,9 +113,11 @@ namespace VRMirrorTools
         public ControlForm(Settings s, OutputForm outputForm)
         {
             S = s; _out = outputForm;
-            Text = "VR Mirror Tools   /   0.4.0";
+            Text = "VR Mirror Tools   /   0.5.1";
             Font = new Font("Segoe UI", 9.5f);
-            ForeColor = Ink;
+            ForeColor = StudioTheme.Text;
+            BackColor = StudioTheme.Canvas;
+            HandleCreated += (_, _) => StudioTheme.Caption(Handle);
             AutoScaleMode = AutoScaleMode.Dpi;
             MinimumSize = new Size(590, 450);
             var area = Screen.PrimaryScreen.WorkingArea;
@@ -164,6 +164,7 @@ namespace VRMirrorTools
             _out.BorderlessChanged += v => { S.Borderless = v; if (borderless != null) borderless.Checked = v; };
             aspect = (double)S.OutputWidth / S.OutputHeight;
             _out.LockAspect = S.LockAspect;
+            StudioTheme.Apply(diagnostics);
             BuildOutput();
             Rebuild();
             _out.TopMost = S.OutputTopMost;
@@ -199,6 +200,11 @@ namespace VRMirrorTools
         }
         void Rebuild()
         {
+            if (S.IsOpenXr)
+            {
+                S.EyeMixMode = EyeMixMode.CenterCamera;
+                S.CenterOffset = S.Source == CaptureSource.OpenXrCenter ? 100 : 0;
+            }
             camera.SuspendLayout(); advanced.SuspendLayout();
             remote.Parent = null;
             Clear(camera); Clear(advanced);
@@ -216,6 +222,8 @@ namespace VRMirrorTools
                 if (ac) AddFull(Section(advanced, "Assetto Corsa"), Note("The game controls head tracking. Shadow and exposure options are in the VMT Center Camera sidebar."));
             }
             if (S.Source == CaptureSource.Auto) BuildGameDepth(advanced);
+            StudioTheme.Apply(camera);
+            StudioTheme.Apply(advanced);
             camera.ResumeLayout(true); advanced.ResumeLayout(true);
         }
         void Changed()
@@ -247,7 +255,19 @@ namespace VRMirrorTools
             var view = depth ? null : Choices("Centered", "Left eye", "Right eye");
             var alignment = Note("");
             void Describe() => alignment.Text = $"Reprojecting the {(S.SourceEye == 0 ? "left" : "right")} eye · {S.CenterOffset}% toward center";
-            if (!depth)
+            if (S.IsOpenXr)
+            {
+                AddFull(t, Btn("Launch OpenXR game…", () => OpenXrLauncher.Run(new[] { "--launch-openxr" })));
+                AddFull(t, Note("Launch a 64-bit D3D11 game with VMT. Only the stereo scene is captured."));
+                if (!depth)
+                {
+                    var preferred = Choices("Left eye","Right eye");
+                    preferred.SelectedIndex = S.SourceEye;
+                    preferred.SelectionChangeCommitted += (_,_) => { S.SourceEye = preferred.SelectedIndex; Changed(); };
+                    AddField(t, S.CenterOffset == 0 ? "Eye" : "Fallback eye", preferred);
+                }
+            }
+            else if (!depth)
             {
                 view.SelectedIndex = stereo ? -1 : S.CenterOffset > 0 ? 0 : S.SourceEye + 1;
                 if (stereo) AddFull(t, Note("Experimental stereo mode active. Select a view to return to one eye."));
@@ -295,30 +315,33 @@ namespace VRMirrorTools
             if (!depth)
             {
                 var a = Section(advanced, "Eye alignment");
-                var mix = Choices("One eye", "Stitch · experimental", "Blend 50/50 · experimental");
-                mix.SelectedIndex = stereo ? S.EyeMixMode + 1 : 0;
-                AddField(a, "Projection", mix);
-                mix.SelectionChangeCommitted += (_, _) =>
+                if (!S.IsOpenXr)
                 {
-                    S.EyeMixMode = mix.SelectedIndex == 0 ? EyeMixMode.CenterCamera : mix.SelectedIndex - 1;
-                    Changed();
-                };
-                if (!stereo)
-                {
-                    var eye = Choices("Left", "Right");
-                    eye.SelectedIndex = S.SourceEye;
-                    eye.SelectionChangeCommitted += (_, _) => { S.SourceEye = eye.SelectedIndex; Changed(); };
-                    AddField(a, "Preferred eye", eye);
-                    var shift = Slider(a, "Center offset", 0, 100, S.CenterOffset, v => $"{v}%", v => S.CenterOffset = v);
-                    shift.ValueChanged += (_, _) =>
+                    var mix = Choices("One eye", "Stitch · experimental", "Blend 50/50 · experimental");
+                    mix.SelectedIndex = stereo ? S.EyeMixMode + 1 : 0;
+                    AddField(a, "Projection", mix);
+                    mix.SelectionChangeCommitted += (_, _) =>
                     {
-                        Describe();
-                        view.SelectedIndex = S.CenterOffset == 0 ? S.SourceEye + 1 : 0;
+                        S.EyeMixMode = mix.SelectedIndex == 0 ? EyeMixMode.CenterCamera : mix.SelectedIndex - 1;
+                        Changed();
                     };
+                    if (!stereo)
+                    {
+                        var eye = Choices("Left", "Right");
+                        eye.SelectedIndex = S.SourceEye;
+                        eye.SelectionChangeCommitted += (_, _) => { S.SourceEye = eye.SelectedIndex; Changed(); };
+                        AddField(a, "Preferred eye", eye);
+                        var shift = Slider(a, "Center offset", 0, 100, S.CenterOffset, v => $"{v}%", v => S.CenterOffset = v);
+                        shift.ValueChanged += (_, _) =>
+                        {
+                            Describe();
+                            view.SelectedIndex = S.CenterOffset == 0 ? S.SourceEye + 1 : 0;
+                        };
 
+                    }
+                    if (S.EyeMixMode == EyeMixMode.Stitch)
+                        Slider(a, "Seam feather", 0, 100, S.SeamFeather, v => $"{v}%", v => S.SeamFeather = v);
                 }
-                if (S.EyeMixMode == EyeMixMode.Stitch)
-                    Slider(a, "Seam feather", 0, 100, S.SeamFeather, v => $"{v}%", v => S.SeamFeather = v);
                 float Focus(int v) => 0.5f * MathF.Pow(200, v / 1000f);
                 Slider(a, "Focus distance", 0, 1000, (int)Math.Round(1000 * Math.Log(S.FocusDistance / 0.5) / Math.Log(200)),
                     v => $"{Focus(v):0.0} m", v => { S.FocusDistance = Focus(v); refreshNudges?.Invoke(); });
@@ -416,6 +439,7 @@ namespace VRMirrorTools
                 Clear(output); BuildOutput();
             }));
             BuildCullingMask(output);
+            StudioTheme.Apply(output);
         }
         public void SyncOutputSizeBoxes(int w, int h)
         {
@@ -629,8 +653,8 @@ namespace VRMirrorTools
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             value = Math.Clamp(value, min, max);
             var lab = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) };
-            var tb = new TrackBar { Minimum = min, Maximum = max, Value = value, TickStyle = TickStyle.None, Width = 260, AutoSize = false, Height = 30 };
-            var val = new Label { Text = fmt(value), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) };
+            var tb = new StudioSlider { Minimum = min, Maximum = max, Value = value, TickStyle = TickStyle.None, Width = 260, AutoSize = false, Height = 30 };
+            var val = new Label { Text = fmt(value), ForeColor = StudioTheme.Accent, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) };
             tb.ValueChanged += (a, b) => { val.Text = fmt(tb.Value); set(tb.Value); };
             t.Controls.Add(lab, 0, r); t.Controls.Add(tb, 1, r); t.Controls.Add(val, 2, r);
             return tb;

@@ -17,6 +17,14 @@ namespace VRMirrorTools
                 ok = false;
             }
 
+            Check(OpenXrSource.LayoutOk, "OpenXR frame layout");
+            var eye = new OpenXrSource.Eye { Orientation=Quaternion.Identity, Position=new Vector3(1,2,3),
+                Left=-0.9f, Right=0.7f, Down=-0.6f, Up=0.8f };
+            var right = eye;
+            right.Position.X += 0.064f;
+            var xr = OpenXrSource.PoseFrame(eye,right,1_000_000_000);
+            Check(eye.Valid && Math.Abs(xr.Head.P.X-1.032f)<1e-5f && Math.Abs(xr.EyeToHeadR.P.X-.032f)<1e-5f &&
+                xr.IntrL.Down>0 && xr.IntrL.Left<0 && xr.RenderTime==1, "OpenXR midpoint and FOV");
             var profile = new Settings { Source = CaptureSource.RawEyes, OutputFovDeg = 88 };
             profile.SwitchCamera(CaptureSource.Compositor);
             profile.OutputFovDeg = 104;
@@ -145,7 +153,7 @@ namespace VRMirrorTools
                 sender.Update(0.01, camera, false);
                 Check(reader.ReadUInt32(0) == 0x56624F50 && camera.OutputWidth == new Settings().OutputWidth,
                     "independent spectator resolution");
-                foreach (var source in new[] { CaptureSource.RawEyes, CaptureSource.Compositor, CaptureSource.Window })
+                foreach (var source in new[] { CaptureSource.RawEyes, CaptureSource.Compositor, CaptureSource.Window, CaptureSource.OpenXrEyes, CaptureSource.OpenXrCenter })
                 {
                     camera.Source = source;
                     sender.Update(0.01, camera, false);

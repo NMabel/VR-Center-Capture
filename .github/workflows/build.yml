@@ -34,6 +34,10 @@ jobs:
           if (-not (Test-Path "$out/VRMirrorTools.dll")) { throw "VRMirrorTools.dll missing from build output" }
           if (-not (Test-Path "$out/VMTHook.dll")) { throw "VMTHook.dll missing from build output" }
 
+          foreach ($file in "VMTOpenXRLayer.dll", "OpenXR/VMT.json", "Start OpenXR.bat", "LICENSE-OpenXR.txt") {
+            if (-not (Test-Path "$out/$file")) { throw "$file missing from build output" }
+          }
+
       - name: Run self-test
         shell: pwsh
         run: |
