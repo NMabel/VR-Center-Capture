@@ -1,3 +1,12 @@
+# VR Mirror Tools v0.5.2
+
+- Added a Steam App ID launcher and a per-game launch option that passes OpenXR layer settings to the game.
+- Added Require depth, Force fallback, a logarithmic depth map and a 10 cm wireframe grid for comparing centered reconstruction with the fallback.
+- Added OpenXR diagnostics and text reports with runtime, per-eye formats, depth direction, IPD and performance metrics.
+- Added GPU tests for one missing eye, both missing depth images, automatic recovery and diagnostic previews.
+
+Restart games launched with v0.5.1 to load the updated shared texture metadata protocol. Assetto Corsa apps are unchanged. Steam and headset testing is still needed.
+
 # VR Mirror Tools v0.5.1
 
 - Added **OpenXR centered view** with per-eye pose, asymmetric field of view and depth reconstruction. The spectator camera sits halfway between the submitted eyes.

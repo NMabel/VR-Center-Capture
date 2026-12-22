@@ -47,6 +47,8 @@ namespace VRMirrorTools
                 Snap("openxr-fallback");
                 form.SyncCamera(false, null, false, true);
                 Snap("openxr-depth");
+                form.XrInfo = "Test game · Synthetic XR\nLayer connected · D3D11 · IPD 64 mm";
+                Snap("openxr-diagnostics",3);
                 form.SetSource(CaptureSource.AssettoCorsa);
                 form.SyncCamera(false, null, false);
                 Snap("waiting");

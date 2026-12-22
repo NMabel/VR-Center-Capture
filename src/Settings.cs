@@ -14,6 +14,7 @@ namespace VRMirrorTools
         public const int CenterCamera = 4; // one eye only, re-aimed to a centred straight-ahead camera and shifted toward the centre
     }
 
+    public enum XrPreview { Color, Depth, Wireframe }
     public enum CaptureSource { Auto, Window, AssettoCorsa, RawEyes, Compositor, OpenXrEyes, OpenXrCenter }
 
     public partial class Settings
@@ -97,6 +98,10 @@ namespace VRMirrorTools
         public int CspFrameCap { get; set; }
         public bool CspSceneLights { get; set; } = true;
         [JsonIgnore] public bool IsOpenXr => Source is CaptureSource.OpenXrEyes or CaptureSource.OpenXrCenter;
+        public bool RequireXrDepth { get; set; }
+        public uint SteamAppId { get; set; }
+        [JsonIgnore] public bool ForceXrFallback { get; set; }
+        [JsonIgnore] public XrPreview XrView { get; set; }
         public CaptureSource Source { get; set; }
         // Preserve the legacy settings key for existing window capture profiles.
         public bool WindowMode

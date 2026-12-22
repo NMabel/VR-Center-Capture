@@ -53,7 +53,7 @@ namespace VRMirrorTools
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 3 && args[0] == "--xr-test") return OpenXrTests.Run(args[1],args[2]);
-            if (args.Length > 0 && args[0] == "--launch-openxr") return OpenXrLauncher.Run(args);
+            if (args.Length > 0 && args[0] is "--launch-openxr" or "--steam-openxr") return OpenXrLauncher.Run(args);
             Application.SetUnhandledExceptionMode(args.Length > 0 && args[0] == "--ui-test"
                 ? UnhandledExceptionMode.ThrowException : UnhandledExceptionMode.CatchException);
             Application.ThreadException += (a, b) =>
@@ -626,6 +626,7 @@ namespace VRMirrorTools
                 if (_s.IsOpenXr && !_debugCompositorOnly)
                 {
                     _ctl.StatusLabel.Text = _xr.Status;
+                    _ctl.XrInfo = _xr.Diagnostics();
                     _ctl.ReadoutLabel.Text = have ? $"Pose lag {_smooth.DeviationDeg:0.0} degrees" : "";
                     return;
                 }

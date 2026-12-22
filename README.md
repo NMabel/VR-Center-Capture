@@ -55,6 +55,18 @@ This copies the real rendered frames with **Windows Graphics Capture**, so it ne
 
 Window mode starts black each session. Opening the list stops capture. Keep the captured window visible and unminimized. If the target closes, is minimized, blocks capture or stops supplying frames, the output goes black on detection. A stalled feed can take a few seconds to detect. Switching back to OpenVR requires your confirmation. Some apps silently return black frames or draw their own overlays inside the selected window.
 
+## Test OpenXR with Steam in v0.5.2
+
+1. Extract the entire Windows ZIP to a stable location and run **Start VMT.bat**. Restart any game launched with the previous layer. Select **OpenXR centered view (D3D11)**.
+2. Choose **Steam launcher… → Copy launch option**. In Steam, open the game's **Properties → General → Launch Options**. Save any existing options first. Paste VMT's command, keeping game arguments after `%command%`. Avoid combining multiple wrappers.
+3. Enter the numeric Steam App ID from the store URL in VMT and click **Launch via Steam**. Steam Play also works once the option is set for that title. Choose the game's native OpenXR and D3D11 modes. A separate launcher that discards its environment can prevent capture.
+4. Enable **Require depth** and enter gameplay. **Centered · stereo depth** means VMT received usable depth metadata and textures for both views and selected geometric reconstruction. A missing depth view turns OUTPUT black. A game can still submit a blank or inaccurate texture, so inspect the map.
+5. Choose **OUTPUT view → Depth map**. Expect nearby objects to be brighter than the background. The grayscale range is logarithmic from 10 cm to 100 m. Magenta marks pixels without a reconstruction. **Wireframe** projects a 10 cm camera-space grid onto the depth surface. It does not expose the game's mesh. Both previews require stereo depth and will appear in recordings.
+6. For comparison, return to **Color**, clear **Require depth**, and check **Force fallback**. Hold a hand in front of a distant object and toggle fallback while keeping your head still. Turn stabilization off for this comparison. Require depth is saved. Test previews and forced fallback reset on source changes or restart.
+7. Open **Diagnostics → Save capture report…** to export the current game, PID, runtime, eye dimensions, DXGI formats, sample counts, depth direction, IPD and VMT output metrics. Check the file before sharing. Without a fresh frame, game telemetry is unavailable.
+
+Restore the original Steam launch options to stop using the wrapper. Do this before moving or removing VMT. The wrapper is per game and remains configured even when VMT is closed. No global OpenXR registration is needed.
+
 ## OpenXR quick start
 
 1. Extract the complete Windows ZIP and run **Start VMT.bat**. Select **OpenXR centered view (D3D11)** in the source list. Auto keeps its original capture order.

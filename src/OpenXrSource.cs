@@ -11,8 +11,26 @@ namespace VRMirrorTools
 {
     internal sealed class OpenXrSource : IDisposable
     {
-        const string Name = @"Local\VMT_OpenXR_D3D11_v1";
-        const int Size = 160;
+        const string Name = @"Local\VMT_OpenXR_D3D11_v2";
+        const int Size = 368;
+        [System.Runtime.CompilerServices.InlineArray(128)]
+        struct RuntimeName { private byte first; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct ViewInfo
+        {
+            public uint Width, Height;
+            public Format Color;
+            public uint Samples;
+            public Format Depth;
+            public uint DepthSamples, DepthWidth, DepthHeight;
+            public float Near, Far;
+            public override string ToString()
+            {
+                string z = DepthSamples == 0 ? "no usable depth" :
+                    $"{DepthWidth}×{DepthHeight} {Depth} ×{DepthSamples} · {(Near > Far ? "reversed" : "forward")} Z ({Near:G4} → {Far:G4} m)";
+                return $"{Width}×{Height} {Color} ×{Samples}\nDepth  {z}";
+            }
+        }
         [StructLayout(LayoutKind.Sequential)]
         internal struct Eye
         {
@@ -34,6 +52,8 @@ namespace VRMirrorTools
             public long Handle, Generation, Ticks, DisplayTime, Luid;
             public uint Depth, Reserved;
             public Eye Left, Right;
+            public ViewInfo LeftInfo, RightInfo;
+            public RuntimeName Runtime;
         }
         MemoryMappedFile map;
         MemoryMappedViewAccessor channel;
@@ -42,6 +62,26 @@ namespace VRMirrorTools
         KeyedMutex key;
         Header last;
         int sequence;
+        uint gamePid;
+        string game;
+        public string Diagnostics()
+        {
+            if (last.Handle == 0 || Environment.TickCount64-last.Ticks>1000)
+                return "No live D3D11 projection received.";
+            if (gamePid!=last.Pid)
+            {
+                gamePid=last.Pid;
+                try { using var process=System.Diagnostics.Process.GetProcessById((int)gamePid); game=process.ProcessName; }
+                catch { game="Unknown game"; }
+            }
+            ReadOnlySpan<byte> bytes=last.Runtime;
+            int end=bytes.IndexOf((byte)0);
+            string runtime=end<=0 ? "Unknown runtime" : System.Text.Encoding.UTF8.GetString(bytes[..end]);
+            float ipd=Vector3.Distance(last.Left.Position,last.Right.Position)*1000;
+            return $"{game} (PID {gamePid}) · {runtime}\nLayer connected · D3D11 · IPD {ipd:F1} mm\n"+
+                $"Left    {last.LeftInfo}\nRight  {last.RightInfo}\n"+
+                $"Display time {last.DisplayTime} ns · Frame age {Environment.TickCount64-last.Ticks} ms";
+        }
         int? startingSequence;
         public string Status { get; private set; } = "Waiting for an OpenXR game";
         public int Adapter { get; private set; } = -1;
@@ -155,17 +195,31 @@ namespace VRMirrorTools
         bool Previous(DrawParams dp,bool centered,out HmdFrame frame)
         {
             frame=default;
-            if (last.Handle==0 || Environment.TickCount64-last.Ticks>1000) return false;
+            if (last.Handle==0 || Environment.TickCount64-last.Ticks>1000)
+            {
+                Status="Waiting for a fresh OpenXR frame";
+                return false;
+            }
+            bool require=centered && (dp.S?.RequireXrDepth==true || dp.S?.XrView is XrPreview.Depth or XrPreview.Wireframe);
+            bool force=centered && !require && dp.S?.ForceXrFallback==true;
+            if (require && !HasDepth)
+            {
+                Status="OpenXR · Depth required · missing stereo depth · OUTPUT black";
+                return false;
+            }
             frame=PoseFrame(last.Left,last.Right,last.DisplayTime);
             dp.SrcWidth=last.Width; dp.SrcHeight=last.Height;
             dp.SrvL=srvL; dp.SrvR=srvR; dp.HaveL=dp.HaveR=true;
             dp.SrcSrgb=true; // packed linear RGB requires display encoding
-            if (centered && HasDepth)
+            if (centered && HasDepth && !force)
             {
                 dp.GameWarp=dp.OpenXrDepth=true;
+                dp.DebugDepth=dp.S?.XrView==XrPreview.Depth;
+                dp.XrWireframe=dp.S?.XrView==XrPreview.Wireframe;
                 dp.DepthL=srvL; dp.DepthR=srvR;
             }
-            string mode=!centered ? "Eye projection" : HasDepth ? "Centered · stereo depth" : "No depth · focus-plane approximation";
+            string mode=!centered ? "Eye projection" : force ? "Forced fallback · focus plane" :
+                dp.DebugDepth ? "Stereo depth · depth map" : dp.XrWireframe ? "Stereo depth · wireframe" : HasDepth ? "Centered · stereo depth" : "No depth · focus-plane approximation";
             Status=$"OpenXR · {mode} · {last.Width} × {last.Height}";
             return true;
         }

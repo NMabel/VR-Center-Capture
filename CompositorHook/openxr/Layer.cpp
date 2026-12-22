@@ -42,6 +42,7 @@ Format supported(DXGI_FORMAT f) {
 
 struct Chain {
     Format fmt;
+    uint32_t format{};
     uint32_t w{},h{},slices{},samples{};
     std::vector<XrSwapchainImageD3D11KHR> images; // borrowed, lifetime ends at destroy
     std::deque<uint32_t> acquired;
@@ -182,12 +183,17 @@ struct Session {
             auto& cb=data[i];
             cb.width=size.width; cb.height=size.height; cb.eye=i;
             cb.rect=eye.subImage.imageRect;
+            auto& info=meta.info[i];
+            info={UINT(cb.rect.extent.width),UINT(cb.rect.extent.height),color->format,color->samples};
             auto z=find<XrCompositionLayerDepthInfoKHR>(eye.next,XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR);
             if (!z || !(z->minDepth>=0 && z->minDepth<z->maxDepth && z->maxDepth<=1 &&
                 z->nearZ>0 && z->farZ>0 && z->nearZ!=z->farZ)) continue;
             auto depth=lookup(z->subImage,true);
             if (!depth) continue;
             cb.depthRect=z->subImage.imageRect; cb.samples=depth->samples;
+            info.depthFormat=depth->format; info.depthSamples=depth->samples;
+            info.depthWidth=cb.depthRect.extent.width; info.depthHeight=cb.depthRect.extent.height;
+            info.nearZ=z->nearZ; info.farZ=z->farZ;
             inputs[i][cb.samples>1?2:1]=depth->views[z->subImage.imageArrayIndex].Get();
             cb.minDepth=z->minDepth; cb.maxDepth=z->maxDepth;
             cb.nearInv=1.f/z->nearZ; cb.farInv=1.f/z->farZ;
@@ -248,6 +254,11 @@ XrResult XRAPI_CALL createSession(XrInstance instance,const XrSessionCreateInfo*
         auto binding=find<XrGraphicsBindingD3D11KHR>(info->next,XR_TYPE_GRAPHICS_BINDING_D3D11_KHR);
         if (!binding || !binding->device || binding->device->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0) return r;
         auto s=std::make_shared<Session>();
+        PFN_xrGetInstanceProperties properties{};
+        XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
+        if (XR_SUCCEEDED(next.gipa(instance,"xrGetInstanceProperties",reinterpret_cast<PFN_xrVoidFunction*>(&properties))) &&
+            properties && XR_SUCCEEDED(properties(instance,&props)))
+            memcpy(s->meta.runtime,props.runtimeName,sizeof(props.runtimeName));
         s->handle=*out; s->device=binding->device; s->device->GetImmediateContext(&s->ctx);
         ComPtr<IDXGIDevice> dx; ComPtr<IDXGIAdapter> adapter;
         DXGI_ADAPTER_DESC desc{};
@@ -281,7 +292,7 @@ XrResult XRAPI_CALL createChain(XrSession h,const XrSwapchainCreateInfo* info,Xr
         Chain c;
         c.images.resize(n,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
         if (XR_FAILED(next.enumerate(*out,n,&n,reinterpret_cast<XrSwapchainImageBaseHeader*>(c.images.data())))) return r;
-        c.w=ci.width; c.h=ci.height; c.slices=ci.arraySize; c.samples=ci.sampleCount; c.fmt=fmt;
+        c.w=ci.width; c.h=ci.height; c.slices=ci.arraySize; c.samples=ci.sampleCount; c.fmt=fmt; c.format=static_cast<uint32_t>(ci.format);
         std::lock_guard<std::mutex> l(s->guard);
         s->chains.emplace(*out,std::move(c));
     } catch (...) {}

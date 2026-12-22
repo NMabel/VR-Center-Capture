@@ -29,7 +29,7 @@ namespace VRMirrorTools
         public bool CspLcsAware;
 
         // ---- Tier 2 GPU depth warp (game eye color + real scene depth) ----
-        public bool GameWarp, OpenXrDepth;
+        public bool GameWarp, OpenXrDepth, XrWireframe;
         public ShaderResourceView DepthL, DepthR;
         public bool DepthDoubleWide, DepthReversedZ;
         public float NearZ, FarZ;
@@ -336,6 +336,24 @@ bool warpPixel(float2 targetPx, out float3 col, out float depth) {
 float4 PSWarp(VSOut i) : SV_Target {
   float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
   if (insideMask(ndc) < 0.5) return float4(0, 0, 0, 1);
+#ifdef OPENXR_METRES
+  if (Warp2.z > 0.5) {
+    float3 rgb;
+    float metres;
+    if (!warpPixel(i.uv * Warp0.zw, rgb, metres)) return float4(1,0,1,1);
+    // Logarithmic range from 10 cm (white) to 100 m (black).
+    float shade = saturate(1.0 - log10(max(metres, 0.1) * 10) / 3.0);
+    if (Warp2.z > 1.5) {
+      // Project a 10 cm world-space grid in the reconstructed camera frame.
+      float3 p = float3(ndc.x * View.x, ndc.y * View.y, -1) * metres * 10;
+      float3 width = max(fwidth(p), 0.0001);
+      float3 gridDistance = abs(frac(p + 0.5) - 0.5) / width;
+      float3 ink = (1 - smoothstep(0.35, 1.1, gridDistance)) * (1 - smoothstep(0.25, 0.6, width)) * step(0.0002, width);
+      return float4(rgb * 0.18 + float3(0.1, 0.95, 0.8) * max(ink.x,max(ink.y,ink.z)), 1);
+    }
+    return float4(shade, shade, shade, 1);
+  }
+#else
   if (Warp2.z > 0.5) {
     float2 ndcD = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float tx = ndcD.x * View.x, ty = ndcD.y * View.y;
@@ -348,6 +366,7 @@ float4 PSWarp(VSOut i) : SV_Target {
     float t = saturate(log(max(d, Warp1.x) / Warp1.x) / max(log(Warp1.y / Warp1.x), 1e-4));
     return float4(t, t, t, 1);
   }
+#endif
   float2 targetPx = float2(i.uv.x * Warp0.z, i.uv.y * Warp0.w);
   if (Warp2.w > 0.5) {
     float3 ray = float3(ndc.x * View.x, ndc.y * View.y, -1.0);
@@ -732,7 +751,7 @@ float4 PSWarp(VSOut i) : SV_Target {
                     cb.View = new Vector4(tanH, tanV, 0, 0);
                     cb.Warp0 = new Vector4(d.SrcWidth, d.SrcHeight, _w, _h);
                     cb.Warp1 = new Vector4(d.NearZ, d.FarZ, d.DepthReversedZ ? 1f : 0f, d.DepthDoubleWide ? 1f : 0f);
-                    cb.Warp2 = new Vector4(d.SrcSrgb ? 1f : 0f, d.EyeMask, d.DebugDepth ? 1f : 0f, d.DebugWarpMask ? 1f : 0f);
+                    cb.Warp2 = new Vector4(d.SrcSrgb ? 1f : 0f, d.EyeMask, d.XrWireframe ? 2f : d.DebugDepth ? 1f : 0f, d.DebugWarpMask ? 1f : 0f);
                     FillMask(ref cb, mask);
                     _ctx.UpdateSubresource(ref cb, _cb);
                     _ctx.PixelShader.SetConstantBuffer(0, _cb);

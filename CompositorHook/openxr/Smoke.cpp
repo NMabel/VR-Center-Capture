@@ -32,8 +32,12 @@ static XrResult end(XrSession,const XrFrameEndInfo*) { return XR_SUCCESS; }
 static XrResult destroy(XrInstance) { return XR_SUCCESS; }
 static XrResult destroySession(XrSession) { return XR_SUCCESS; }
 static XrResult destroyChain(XrSwapchain) { return XR_SUCCESS; }
+static XrResult properties(XrInstance,XrInstanceProperties* p) {
+    strcpy_s(p->runtimeName,"Synthetic XR"); return XR_SUCCESS;
+}
 static XrResult proc(XrInstance,const char* name,PFN_xrVoidFunction* f) {
 #define ENTRY(fn,impl) if(!strcmp(name,#fn)){ PFN_##fn p=impl; *f=(PFN_xrVoidFunction)p; return XR_SUCCESS; }
+    ENTRY(xrGetInstanceProperties,properties)
     ENTRY(xrDestroyInstance,destroy)
     ENTRY(xrCreateSession,session)
     ENTRY(xrDestroySession,destroySession)
@@ -89,7 +93,7 @@ int main(){
         for(uint32_t i=0;i<2;i++){
             XrRect2Di rect{{4,4},{240,120}};
             z[i]={XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR,nullptr,{chains[1],rect,i},0,1,10,1};
-            eyes[i]={XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,cmd=="depth"?&z[i]:nullptr,
+            eyes[i]={XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,(cmd=="depth" || (cmd=="partial" && i==0))?&z[i]:nullptr,
                 {{0,0,0,1},{i?.032f:-.032f,0,0}},{-.8f,.8f,.8f,-.8f},{chains[0],rect,i}};
         }
         XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};

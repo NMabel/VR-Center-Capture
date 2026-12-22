@@ -28,6 +28,9 @@ namespace VRMirrorTools
         internal string Metrics { set { metrics.Text = value; } }
         internal string Details { set { details.Text = value; } }
         readonly Label details = Note("");
+        readonly Label xrInfo = Note("");
+        readonly TableLayoutPanel xrPanel;
+        internal string XrInfo { set => xrInfo.Text = value; }
         bool acActive, depth, syncing;
         NumericUpDown width, height;
         double aspect;
@@ -113,7 +116,7 @@ namespace VRMirrorTools
         public ControlForm(Settings s, OutputForm outputForm)
         {
             S = s; _out = outputForm;
-            Text = "VR Mirror Tools   /   0.5.1";
+            Text = "VR Mirror Tools   /   0.5.2";
             Font = new Font("Segoe UI", 9.5f);
             ForeColor = StudioTheme.Text;
             BackColor = StudioTheme.Canvas;
@@ -153,6 +156,9 @@ namespace VRMirrorTools
             Controls.Add(tabs); Controls.Add(header);
             camera = Page("Camera"); output = Page("Output"); advanced = Page("Advanced"); diagnostics = Page("Diagnostics");
             ReadoutLabel.Font = new Font("Consolas", 8.5f);
+            xrPanel = Section(diagnostics, "OpenXR capture");
+            AddFull(xrPanel, xrInfo);
+            AddFull(xrPanel, Btn("Save capture report…", SaveXrReport));
             var info = Section(diagnostics, "Live statistics");
             AddFull(info, details); AddFull(info, ReadoutLabel); AddFull(info, overlay);
             AddFull(info, Note("The overlay can appear in recordings. GPU time measures VMT drawing only."));
@@ -174,6 +180,9 @@ namespace VRMirrorTools
         {
             if (S.Source == selected) return;
             S.SwitchCamera(selected);
+            xrInfo.Text = "";
+            S.ForceXrFallback = false;
+            S.XrView = XrPreview.Color;
             _source.SelectedIndex = (int)selected;
             StopWindow();
             acActive = depth = false;
@@ -200,6 +209,7 @@ namespace VRMirrorTools
         }
         void Rebuild()
         {
+            xrPanel.Visible = S.IsOpenXr;
             if (S.IsOpenXr)
             {
                 S.EyeMixMode = EyeMixMode.CenterCamera;
@@ -248,6 +258,50 @@ namespace VRMirrorTools
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Camera profile"); }
         }
+        void SaveXrReport()
+        {
+            using var dialog = new SaveFileDialog { Filter="Text report|*.txt", FileName=$"VMT-XR-{DateTime.Now:yyyyMMdd-HHmmss}.txt" };
+            string report = string.Join(Environment.NewLine, new[] {
+                $"VMT {typeof(ControlForm).Assembly.GetName().Version} · {DateTimeOffset.Now:O}",
+                S.Source.ToString(), StatusLabel.Text, xrInfo.Text, details.Text, metrics.Text, ReadoutLabel.Text,
+                $"Output {_out.ClientSize.Width}×{_out.ClientSize.Height} · cap {S.OutputFpsCap} · FOV {S.OutputFovDeg}°",
+                $"Require depth {S.RequireXrDepth} · Force fallback {S.ForceXrFallback} · Preview {S.XrView}",
+                "GPU timing covers VMT drawing only." });
+            if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+            try { System.IO.File.WriteAllText(dialog.FileName,report); }
+            catch (Exception ex) { MessageBox.Show(this,ex.Message,"Capture report"); }
+        }
+
+        void BuildXr(TableLayoutPanel t)
+        {
+            AddFull(t, Row(Btn("Launch OpenXR game…", () => OpenXrLauncher.Run(new[] { "--launch-openxr" })),
+                Btn("Steam launcher…", () => SteamLauncher.ShowFor(this,S))));
+            if (S.Source == CaptureSource.OpenXrEyes) return;
+            var preview = Choices("Color", "Depth map", "Wireframe · 10 cm grid");
+            preview.SelectedIndex = (int)S.XrView;
+            AddField(t, "OUTPUT view", preview);
+            var required = Toggle("Require depth", S.RequireXrDepth, value => S.RequireXrDepth=value);
+            var force = Toggle("Force fallback", S.ForceXrFallback, value => S.ForceXrFallback=value);
+            var hint = Note("");
+            void Sync()
+            {
+                S.XrView=(XrPreview)preview.SelectedIndex;
+                force.Enabled=!required.Checked && S.XrView==XrPreview.Color;
+                if (!force.Enabled) force.Checked=false;
+                hint.Text = S.XrView==XrPreview.Depth ? "White at 10 cm, black at 100 m. Magenta marks missing pixels." :
+                    S.XrView==XrPreview.Wireframe ? "Projected depth grid. Magenta marks missing pixels." :
+                    required.Checked ? "OUTPUT stays black until both eyes supply depth." :
+                    force.Checked ? "Using the fallback eye even if depth is available." :
+                    "Uses the fallback eye when either eye lacks depth.";
+            }
+            required.CheckedChanged += (_,_) => Sync();
+            force.CheckedChanged += (_,_) => Sync();
+            preview.SelectionChangeCommitted += (_,_) => Sync();
+            AddFull(t, Row(required,force));
+            AddFull(t,hint);
+            Sync();
+        }
+
         void BuildView()
         {
             var t = Section(camera, depth ? "Centered camera · game depth" : "Framing");
@@ -257,8 +311,7 @@ namespace VRMirrorTools
             void Describe() => alignment.Text = $"Reprojecting the {(S.SourceEye == 0 ? "left" : "right")} eye · {S.CenterOffset}% toward center";
             if (S.IsOpenXr)
             {
-                AddFull(t, Btn("Launch OpenXR game…", () => OpenXrLauncher.Run(new[] { "--launch-openxr" })));
-                AddFull(t, Note("Launch a 64-bit D3D11 game with VMT. Only the stereo scene is captured."));
+                BuildXr(t);
                 if (!depth)
                 {
                     var preferred = Choices("Left eye","Right eye");
