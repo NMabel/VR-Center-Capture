@@ -14,12 +14,20 @@ namespace VRMirrorTools
         internal Action<WindowTarget> OnCaptureChange;
         internal Func<float?> OnMeasureRoll;
 
-        public readonly Label StatusLabel = new Label { AutoSize = true, MaximumSize = new Size(475, 0), UseMnemonic = false };
+        public readonly Label StatusLabel = new Label { AutoSize = true, MaximumSize = new Size(422, 0), Margin=new Padding(0,6,0,3), UseMnemonic = false };
         public readonly Label ReadoutLabel = new Label { AutoSize = true, Font = new Font("Consolas", 9f) };
-        readonly ComboBox _source = Choices("Auto (CSP, game, then VR)", "Game / app window (real render)",
-            "Assetto Corsa (CSP center camera)", "VR view (raw eyes)", "OpenVR compositor (with overlays)",
-            "OpenXR headset view (D3D11)", "OpenXR centered view (D3D11)");
-        readonly TabControl tabs = new StudioTabs() { Dock = DockStyle.Fill, Padding = new Point(18, 7) };
+        readonly ComboBox _source = Choices("Auto · game or VR", "Window capture",
+            "Assetto Corsa · CSP", "SteamVR · raw eyes", "SteamVR · compositor",
+            "OpenXR · headset", "OpenXR · centered", "Unreal · third camera");
+        readonly StudioTabs tabs = new() { Dock = DockStyle.Fill };
+        readonly Label state = new() { AutoSize=true, Padding=new Padding(9,4,9,4),
+            Font=new Font("Segoe UI Semibold",9), Margin=new Padding(0,3,8,3) };
+        readonly Button action;
+        readonly TabPage tuning;
+        readonly Button labButton;
+        readonly Label labHint;
+        CheckBox directOption, hudOption;
+        string lastState;
         readonly FlowLayoutPanel camera, output, advanced, diagnostics;
         readonly Label metrics = new() { AutoSize = true, ForeColor = Color.FromArgb(13, 99, 105) };
         readonly Label remote = Note("");
@@ -28,6 +36,8 @@ namespace VRMirrorTools
         internal string Metrics { set { metrics.Text = value; } }
         internal string Details { set { details.Text = value; } }
         readonly Label details = Note("");
+        internal Action OnLab;
+        internal readonly Label LabStatus=Note("");
         readonly Label xrInfo = Note("");
         readonly TableLayoutPanel xrPanel;
         internal string XrInfo { set => xrInfo.Text = value; }
@@ -36,7 +46,6 @@ namespace VRMirrorTools
         double aspect;
         CheckBox borderless;
         ComboBox windows;
-        Button capture;
         WindowTarget _selection;
         Action refreshNudges;
         static readonly Color Ink = StudioTheme.Surface;
@@ -116,7 +125,7 @@ namespace VRMirrorTools
         public ControlForm(Settings s, OutputForm outputForm)
         {
             S = s; _out = outputForm;
-            Text = "VR Mirror Tools   /   0.5.2";
+            Text = $"VR Mirror Tools   /   {typeof(ControlForm).Assembly.GetName().Version.ToString(3)}";
             Font = new Font("Segoe UI", 9.5f);
             ForeColor = StudioTheme.Text;
             BackColor = StudioTheme.Canvas;
@@ -133,13 +142,26 @@ namespace VRMirrorTools
                 AutoSize = true,
                 WrapContents = false,
                 FlowDirection = FlowDirection.TopDown,
-                Padding = new Padding(16, 10, 12, 12),
+                Padding = new Padding(20, 14, 12, 12),
                 BackColor = Ink,
                 ForeColor = Color.White
             };
-            var title = new Label { Text = "VR Mirror Tools", Font = new Font("Segoe UI Semibold", 14), AutoSize = true, Width = 170 };
             _source.SelectedIndex = (int)S.Source;
-            _source.Width = 318;
+            _source.Width = _source.DropDownWidth = 332;
+            _source.AccessibleName="Capture source";
+            _source.Font=new Font("Segoe UI Semibold",11);
+            _source.Margin=new Padding(0,3,12,6);
+            action=Btn("",SourceAction);
+            action.Name="SourceAction";
+            action.AutoSize=false;
+            action.Size=new Size(182,35);
+            action.Margin=new Padding(0,2,0,6);
+            action.Font=new Font("Segoe UI Semibold",10);
+            action.FlatAppearance.BorderSize=0;
+            action.FlatAppearance.MouseOverBackColor=Color.FromArgb(145,239,221);
+            action.FlatAppearance.MouseDownBackColor=Color.FromArgb(72,190,171);
+            action.BackColor=Sea;
+            action.ForeColor=StudioTheme.Canvas;
             _source.SelectionChangeCommitted += (_, _) =>
             {
                 var selected = (CaptureSource)_source.SelectedIndex;
@@ -149,24 +171,28 @@ namespace VRMirrorTools
                 { _source.SelectedIndex = (int)S.Source; return; }
                 SetSource(selected);
             };
-            header.Controls.Add(Row(title, _source));
-            header.Controls.Add(StatusLabel);
-            metrics.ForeColor = Color.FromArgb(144, 226, 221);
+            header.Controls.Add(new Label {Text="CAPTURE SOURCE", AutoSize=true, ForeColor=StudioTheme.Muted,
+                Font=new Font("Segoe UI Semibold",8.5f),Margin=Padding.Empty});
+            header.Controls.Add(Row(_source,action));
+            header.Controls.Add(Row(state,StatusLabel));
+            metrics.ForeColor=StudioTheme.Muted;
+            metrics.Margin=new Padding(0,4,0,0);
             header.Controls.Add(metrics);
             Controls.Add(tabs); Controls.Add(header);
             camera = Page("Camera"); output = Page("Output"); advanced = Page("Advanced"); diagnostics = Page("Diagnostics");
+            tuning=tabs.TabPages[2];
+            Disposed+=(_,_)=>{ if(!tuning.IsDisposed)tuning.Dispose(); };
             ReadoutLabel.Font = new Font("Consolas", 8.5f);
             xrPanel = Section(diagnostics, "OpenXR capture");
+            labButton=Btn("Save reconstruction sample",()=>OnLab?.Invoke());
+            AddFull(xrPanel,labButton);
+            AddFull(xrPanel,labHint=Note("Centered Color with stereo depth only. Saves one frame and pose in Pictures. A brief GPU or memory spike is possible."));
+            AddFull(xrPanel,LabStatus);
             AddFull(xrPanel, xrInfo);
             AddFull(xrPanel, Btn("Save capture report…", SaveXrReport));
             var info = Section(diagnostics, "Live statistics");
             AddFull(info, details); AddFull(info, ReadoutLabel); AddFull(info, overlay);
             AddFull(info, Note("The overlay can appear in recordings. GPU time measures VMT drawing only."));
-            AddFull(info, Btn("Reconnect capture", () =>
-            {
-                if (S.WindowMode) { if (_selection != null) OnCaptureChange?.Invoke(_selection); else tabs.SelectedIndex = 0; }
-                else OnReacquireMirror?.Invoke();
-            }));
             _out.BorderlessChanged += v => { S.Borderless = v; if (borderless != null) borderless.Checked = v; };
             aspect = (double)S.OutputWidth / S.OutputHeight;
             _out.LockAspect = S.LockAspect;
@@ -176,17 +202,90 @@ namespace VRMirrorTools
             _out.TopMost = S.OutputTopMost;
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if(keyData==(Keys.Alt|Keys.S))
+            {
+                _source.Focus();
+                _source.DroppedDown=true;
+                return true;
+            }
+            int page=(int)(keyData & Keys.KeyCode)-(int)Keys.D1;
+            if((keyData & Keys.Modifiers)==Keys.Alt && page>=0 && page<tabs.TabCount)
+            {
+                tabs.SelectedIndex=page;
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg,keyData);
+        }
+
+        void SourceAction()
+        {
+            if(S.Source==CaptureSource.Unreal) ConnectUnreal();
+            else if(S.WindowMode)
+            {
+                if(_selection!=null)StopWindow();
+                else if(windows.SelectedItem is WindowTarget target)
+                {
+                    _selection=target;
+                    UpdateAction();
+                    OnCaptureChange?.Invoke(target);
+                }
+                else { tabs.SelectedIndex=0; windows.Focus(); windows.DroppedDown=true; }
+            }
+            else
+            {
+                if(S.IsOpenXr) S.CapturePaused=false;
+                OnReacquireMirror?.Invoke();
+                Rebuild();
+                SetState("Connecting");
+            }
+        }
+
+        internal void SetState(string value)
+        {
+            if(lastState==value)return;
+            lastState=value;
+            state.Text=value.ToUpperInvariant();
+            state.BackColor=value switch {
+                "Live"=>StudioTheme.Selected,
+                "Error"=>Color.FromArgb(95,42,53),
+                "Paused" or "Waiting"=>Color.FromArgb(80,61,32),
+                _=>StudioTheme.Field
+            };
+            state.ForeColor=value switch {
+                "Live"=>Sea,
+                "Error"=>Color.FromArgb(255,173,180),
+                "Paused" or "Waiting"=>Color.FromArgb(255,213,138),
+                _=>StudioTheme.Text
+            };
+        }
+
+        void UpdateAction()
+        {
+            bool connected=_selection!=null;
+            action.Text=S.Source==CaptureSource.Unreal ? (connected?"Disconnect":"Connect to Unreal Game")
+                : S.WindowMode ? (connected?"Stop capture":windows?.SelectedItem!=null?"Start capture":"Choose window")
+                : S.IsOpenXr && S.CapturePaused ? "Resume capture" : "Reconnect";
+            if(directOption!=null && !directOption.IsDisposed)
+                directOption.Enabled=hudOption.Enabled=!connected;
+        }
+
         internal void SetSource(CaptureSource selected)
         {
             if (S.Source == selected) return;
             S.SwitchCamera(selected);
             xrInfo.Text = "";
+            S.XrManualDepth = false;
             S.ForceXrFallback = false;
             S.XrView = XrPreview.Color;
             _source.SelectedIndex = (int)selected;
             StopWindow();
+            ConnectionMessage=null;
             acActive = depth = false;
-            StatusLabel.Text = "Connecting…";
+            Clear(output); BuildOutput();
+            tabs.SelectedIndex=0;
+            StatusLabel.Text = "";
             ReadoutLabel.Text = details.Text = metrics.Text = "";
             Rebuild();
         }
@@ -195,7 +294,9 @@ namespace VRMirrorTools
         {
             if (acActive != active || depth != gameDepth)
             {
+                bool switchFov=acActive!=active && S.Source==CaptureSource.Auto;
                 acActive = active; depth = gameDepth;
+                if(switchFov) { Clear(output); BuildOutput(); }
                 Rebuild();
             }
             remote.Text = error != null ? "Control unavailable · " + error :
@@ -210,6 +311,7 @@ namespace VRMirrorTools
         void Rebuild()
         {
             xrPanel.Visible = S.IsOpenXr;
+            labButton.Visible=labHint.Visible=LabStatus.Visible=S.Source==CaptureSource.OpenXrCenter;
             if (S.IsOpenXr)
             {
                 S.EyeMixMode = EyeMixMode.CenterCamera;
@@ -220,18 +322,50 @@ namespace VRMirrorTools
             Clear(camera); Clear(advanced);
             refreshNudges = null;
             bool ac = acActive || S.Source == CaptureSource.AssettoCorsa;
-            if (S.WindowMode) BuildWindow();
+            if (S.Source==CaptureSource.Unreal) {
+                var live=Section(camera,"Unreal camera");
+                AddFull(live,Note("Start a game with the VMT probe, then click Connect to Unreal Game. Use Output to adjust FOV, scale and FPS while streaming."));
+                var direct=directOption=new CheckBox {AutoSize=true,Checked=UnrealDirectMode,Text="Direct GPU sharing · D3D11 bridge"};
+                direct.CheckedChanged+=(_,_)=>UnrealDirectMode=direct.Checked;
+                AddFull(live,direct);
+                var hud=hudOption=new CheckBox {AutoSize=true,Checked=UnrealHud,Text="Include owner-only HUD · offline only"};
+                hud.CheckedChanged+=(_,_)=>UnrealHud=hud.Checked;
+                AddFull(live,hud);
+                AddFull(live,Note("Choose before connecting. Turning off direct sharing temporarily replaces the desktop mirror."));
+                AddFull(live,Btn("Camera visuals…",()=>UnrealVisualsForm.Open(this)));
+                var shots=Section(camera,"Snapshot shortcuts");
+                AddFull(shots,Note("Ctrl+Shift+F8   •   Standard snapshot\nCtrl+Shift+F10   •   Include local HUD widgets"));
+                AddFull(shots,Note("Disconnect first. PNG export can stall the game. HUD capture temporarily changes widget visibility in supported offline games."));
+            }
+            else if (S.WindowMode) BuildWindow();
             else
             {
                 if (ac) BuildAc(); else BuildView();
                 var t = Section(camera, "Camera profiles");
-                AddFull(t, Row(Btn("Gameplay", () => Preset(1)), Btn("Streaming", () => Preset(0)), Btn("Cinematic", () => Preset(2))));
+                if(!ac) AddFull(t, Row(Btn("Gameplay", () => Preset(1)), Btn("Streaming", () => Preset(0)), Btn("Cinematic", () => Preset(2))));
                 AddFull(t, Row(Btn("Save profile…", () => Profile(true)), Btn("Load profile…", () => Profile(false)),
                     Btn("Reset camera", () => { S.ApplyCamera(new Settings().Snapshot()); Changed(); })));
-                AddFull(t, Note("Changes are remembered for this source. Loading a profile replaces its camera settings."));
-                if (ac) AddFull(Section(advanced, "Assetto Corsa"), Note("The game controls head tracking. Shadow and exposure options are in the VMT Center Camera sidebar."));
+                AddFull(t, Note("Loading a profile replaces the current camera settings."));
+
             }
             if (S.Source == CaptureSource.Auto) BuildGameDepth(advanced);
+            bool hasTuning=advanced.Controls.Count>0;
+            if(!hasTuning && tabs.TabPages.Contains(tuning))
+            {
+                if(tabs.SelectedTab==tuning)tabs.SelectedIndex=0;
+                tabs.TabPages.Remove(tuning);
+            }
+            if(hasTuning && !tabs.TabPages.Contains(tuning))tabs.TabPages.Insert(2,tuning);
+            tabs.FitTabs();
+            UpdateAction();
+            if(StatusLabel.Text.Length==0)
+            {
+                bool idle=S.WindowMode || S.Source==CaptureSource.Unreal;
+                SetState(idle?"Idle":"Waiting");
+                StatusLabel.Text=S.WindowMode?"Select a window to start capture."
+                    : S.Source==CaptureSource.Unreal?"Ready to connect. OUTPUT may show a saved snapshot."
+                    : "Waiting for source frames…";
+            }
             StudioTheme.Apply(camera);
             StudioTheme.Apply(advanced);
             camera.ResumeLayout(true); advanced.ResumeLayout(true);
@@ -240,6 +374,8 @@ namespace VRMirrorTools
         {
             OnResetSmoothing?.Invoke();
             Rebuild();
+            if(acActive || S.Source==CaptureSource.AssettoCorsa){Clear(output);BuildOutput();}
+            else if(eyeFov!=null && !eyeFov.IsDisposed)eyeFov.Value=(int)S.OutputFovDeg;
         }
         void Preset(int index)
         {
@@ -266,6 +402,7 @@ namespace VRMirrorTools
                 S.Source.ToString(), StatusLabel.Text, xrInfo.Text, details.Text, metrics.Text, ReadoutLabel.Text,
                 $"Output {_out.ClientSize.Width}×{_out.ClientSize.Height} · cap {S.OutputFpsCap} · FOV {S.OutputFovDeg}°",
                 $"Require depth {S.RequireXrDepth} · Force fallback {S.ForceXrFallback} · Preview {S.XrView}",
+                $"Detached depth {S.XrManualDepth} · Near plane {S.XrNearMm} mm",
                 "GPU timing covers VMT drawing only." });
             if (dialog.ShowDialog(this)!=DialogResult.OK) return;
             try { System.IO.File.WriteAllText(dialog.FileName,report); }
@@ -277,28 +414,86 @@ namespace VRMirrorTools
             AddFull(t, Row(Btn("Launch OpenXR game…", () => OpenXrLauncher.Run(new[] { "--launch-openxr" })),
                 Btn("Steam launcher…", () => SteamLauncher.ShowFor(this,S))));
             if (S.Source == CaptureSource.OpenXrEyes) return;
-            var preview = Choices("Color", "Depth map", "Wireframe · 10 cm grid");
+            var preview = Choices("Color", "Reconstructed depth", "Wireframe · 10 cm grid",
+                "Raw left color","Raw right color","Raw left depth","Raw right depth",
+                "Linear left depth","Linear right depth","Reconstruction coverage");
             preview.SelectedIndex = (int)S.XrView;
             AddField(t, "OUTPUT view", preview);
+            var method=Choices("Inverse · original","Forward · experimental");
+            method.Name="XrMethod";
+            method.SelectedIndex=S.XrForward?1:0;
+            AddField(t,"Renderer",method);
+            var autoHud=Toggle("Detect HUD disparity · experimental",S.XrAutoHud,v=>S.XrAutoHud=v);
+            autoHud.Name="AutoHud";
+            AddFull(t,autoHud);
+            var quality=Choices("Performance","Balanced","Quality");
+            quality.Name="ReconstructionPreset";
+            quality.SelectedIndex=S.XrQuality;
+            AddField(t,"Reconstruction",quality);
+            var qualityLabel=t.GetControlFromPosition(0,t.GetRow(quality));
+            var description=Note("");
+            AddFull(t,description);
+            void ApplyQuality() {
+                S.XrQuality=quality.SelectedIndex;
+                quality.Visible=!S.XrForward;
+                qualityLabel.Visible=!S.XrForward;
+                autoHud.Visible=S.XrForward;
+                autoHud.Enabled=!S.XrHud;
+                description.Text=S.XrForward ? "Forward uses two depth buffers. Manual HUD protection overrides detection. Wireframe uses inverse." : quality.SelectedIndex switch {
+                    0=>"One sample. Prefer one eye and fill gaps from the other.",
+                    1=>"One sample. Compare both eyes at depth boundaries.",
+                    _=>"Four samples with stereo depth checks. Higher GPU cost."
+                };
+            }
+            method.SelectedIndexChanged+=(_,_)=>{
+                S.XrForward=method.SelectedIndex==1;
+                ApplyQuality();
+                OnReacquireMirror?.Invoke();
+            };
+            quality.SelectedIndexChanged+=(_,_)=>ApplyQuality();
+            ApplyQuality();
+            AddFull(t,Toggle("Use runtime visibility masks",S.XrVisibilityMask,v=>S.XrVisibilityMask=v));
             var required = Toggle("Require depth", S.RequireXrDepth, value => S.RequireXrDepth=value);
             var force = Toggle("Force fallback", S.ForceXrFallback, value => S.ForceXrFallback=value);
+            var manual=Toggle("Try detached double-wide depth", S.XrManualDepth, value=>S.XrManualDepth=value);
+            var near=new NumericUpDown { Minimum=2, Maximum=1000, Value=S.XrNearMm, Width=80 };
+            near.ValueChanged+=(_,_)=>S.XrNearMm=(int)near.Value;
             var hint = Note("");
             void Sync()
             {
                 S.XrView=(XrPreview)preview.SelectedIndex;
                 force.Enabled=!required.Checked && S.XrView==XrPreview.Color;
                 if (!force.Enabled) force.Checked=false;
-                hint.Text = S.XrView==XrPreview.Depth ? "White at 10 cm, black at 100 m. Magenta marks missing pixels." :
+                manual.Enabled=!required.Checked && !force.Checked;
+                if(!manual.Enabled) manual.Checked=false;
+                near.Enabled=manual.Checked;
+                hint.Text = S.XrView switch {
+                    XrPreview.LeftColor or XrPreview.RightColor => "Diagnostic eye color bypasses reconstruction and Require depth.",
+                    XrPreview.LeftRaw or XrPreview.RightRaw => "Raw device Z before linearization. Reversed Z can appear very dark.",
+                    XrPreview.LeftLinear or XrPreview.RightLinear => "Single-eye metric depth before reprojection. White at 10 cm, black at 100 m.",
+                    XrPreview.Coverage => "Yellow = both eyes, red = right only, green = left only, black = neither.",
+                    _ => S.XrView==XrPreview.Depth ? "White at 10 cm, black at 100 m. Magenta marks missing pixels." :
                     S.XrView==XrPreview.Wireframe ? "Projected depth grid. Magenta marks missing pixels." :
                     required.Checked ? "OUTPUT stays black until both eyes supply depth." :
                     force.Checked ? "Using the fallback eye even if depth is available." :
-                    "Uses the fallback eye when either eye lacks depth.";
+                    "Uses the fallback eye when either eye lacks depth."
+                };
             }
+            manual.CheckedChanged += (_,_) => Sync();
             required.CheckedChanged += (_,_) => Sync();
             force.CheckedChanged += (_,_) => Sync();
             preview.SelectionChangeCommitted += (_,_) => Sync();
             AddFull(t, Row(required,force));
             AddFull(t,hint);
+            var hud=Section(advanced,"OpenXR · HUD protection");
+            AddFull(hud,Toggle("Keep center HUD in the preferred eye",S.XrHud,v=>{S.XrHud=v;autoHud.Enabled=!v;}));
+            AddFull(hud,Note("Experimental. Uses a soft single-eye region for overlays without depth. Nearby scenery inside it also shifts."));
+            Slider(hud,"Region width",5,80,S.XrHudSize,v=>$"{v}%",v=>S.XrHudSize=v);
+            Slider(hud,"Vertical center",0,100,S.XrHudY,v=>$"{v}%",v=>S.XrHudY=v);
+            var recovery=Section(advanced,"OpenXR · experimental recovery");
+            AddFull(recovery,manual);
+            AddField(recovery,"Near plane (mm)",near);
+            AddFull(recovery,Note("Only for a unique, fresh depth pair without view attachments. Assumes reversed Z and infinite far. Disable Require depth and Force fallback first."));
             Sync();
         }
 
@@ -312,13 +507,15 @@ namespace VRMirrorTools
             if (S.IsOpenXr)
             {
                 BuildXr(t);
-                if (!depth)
-                {
-                    var preferred = Choices("Left eye","Right eye");
-                    preferred.SelectedIndex = S.SourceEye;
-                    preferred.SelectionChangeCommitted += (_,_) => { S.SourceEye = preferred.SelectedIndex; Changed(); };
-                    AddField(t, S.CenterOffset == 0 ? "Eye" : "Fallback eye", preferred);
-                }
+                AddFull(t,Toggle("Pause OpenXR capture",S.CapturePaused,value=>{
+                    S.CapturePaused=value;
+                    UpdateAction();
+                    OnReacquireMirror?.Invoke();
+                }));
+                var preferred = Choices("Left eye","Right eye");
+                preferred.SelectedIndex = S.SourceEye;
+                preferred.SelectionChangeCommitted += (_,_) => { S.SourceEye = preferred.SelectedIndex; Changed(); };
+                AddField(t, S.CenterOffset == 0 ? "Eye" : "Preferred eye", preferred);
             }
             else if (!depth)
             {
@@ -334,7 +531,6 @@ namespace VRMirrorTools
                 };
                 if (!stereo) { Describe(); AddFull(t, alignment); }
             }
-            Slider(t, "Horizontal FOV", 50, 140, (int)S.OutputFovDeg, v => $"{v}°", v => { S.OutputFovDeg = v; refreshNudges?.Invoke(); });
             if (!depth && !stereo) AddFull(t, Toggle("Reduce black edges with adaptive crop", S.ProtectEdges, v => S.ProtectEdges = v));
             var motion = Section(camera, "Stabilization");
             var mode = Choices("Off", "Light", "Balanced", "Cinematic", "Custom");
@@ -452,6 +648,25 @@ namespace VRMirrorTools
             }));
         }
 
+        TrackBar eyeFov;
+        void BuildFov(TableLayoutPanel t)
+        {
+            eyeFov=null;
+            if(S.WindowMode)return;
+            if(S.Source==CaptureSource.AssettoCorsa || acActive)
+            {
+                var custom = new CheckBox { Text = "Override game FOV", AutoSize = true, Checked = S.CspCustomFov };
+                AddFull(t, custom);
+                var fov = Slider(t, "Camera FOV", 40, 120, S.CspFov, v => $"{v}°", v => S.CspFov = v);
+                fov.Enabled = custom.Checked;
+                custom.CheckedChanged += (_, _) => fov.Enabled = S.CspCustomFov = custom.Checked;
+            }
+            else if(S.Source==CaptureSource.Unreal)
+                Slider(t, "Horizontal FOV", 50, 140, S.UnrealFov, v => $"{v}°", v => S.UnrealFov=v);
+            else
+                eyeFov=Slider(t, "Horizontal FOV", 50, 140, (int)S.OutputFovDeg, v => $"{v}°", v => { S.OutputFovDeg = v; refreshNudges?.Invoke(); });
+        }
+
         void BuildOutput()
         {
             var t = Section(output, "Output window");
@@ -481,6 +696,7 @@ namespace VRMirrorTools
             AddFull(t, Row(Btn("720p", () => Apply(1280, 720)), Btn("1080p", () => Apply(1920, 1080)),
                 Btn("1440p", () => Apply(2560, 1440)), Btn("4K", () => Apply(3840, 2160)), Btn("Square", () => Apply(1440, 1440)),
                 Btn("21:9", () => Apply(2560, 1080))));
+            BuildFov(t);
             Slider(t, "Output FPS cap", 15, 144, S.OutputFpsCap, v => v.ToString(), v => S.OutputFpsCap = v);
             borderless = Toggle("Borderless", S.Borderless, v => _out.Borderless = v);
             AddFull(t, Row(borderless, Toggle("Always on top", S.OutputTopMost, v => _out.TopMost = S.OutputTopMost = v),
@@ -491,6 +707,34 @@ namespace VRMirrorTools
                 _out.TopMost = _out.Borderless = false; Apply(1920, 1080);
                 Clear(output); BuildOutput();
             }));
+            if(S.Source==CaptureSource.Unreal || S.IsOpenXr)
+            {
+                var p=Section(output,S.IsOpenXr?"OpenXR capture":"Unreal capture");
+                if(S.Source==CaptureSource.Unreal)
+                {
+                    Slider(p,"Capture scale",25,200,S.UnrealScale,v=>$"{v}%",v=>S.UnrealScale=v);
+
+                }
+                else
+                    Slider(p,"Capture scale",25,100,S.CaptureScale,v=>$"{v}%",v=>S.CaptureScale=v);
+                Slider(p,"Capture FPS cap",5,120,S.CaptureFps,v=>v.ToString(),v=>S.CaptureFps=v);
+                if(!S.IsOpenXr)
+                    AddFull(p,Note("100% matches OUTPUT. Scaling applies live. Minimizing OUTPUT disconnects the camera."));
+                if(S.IsOpenXr)
+                {
+                    var budget=new NumericUpDown { Minimum=0,Maximum=4096,Increment=32,Value=S.CaptureBudgetMiB,Width=100 };
+                    budget.ValueChanged+=(_,_)=>S.CaptureBudgetMiB=(int)budget.Value;
+                    AddField(p,"Max texture MiB",Row(budget,Note("0 = automatic")));
+                    AddFull(p,Toggle("Prioritize headset · reserve GPU memory",S.ProtectHeadset,v=>S.ProtectHeadset=v));
+                    AddFull(p,Toggle("Skip capture when the GPU is busy",S.SkipBusy,v=>S.SkipBusy=v));
+                    AddFull(p,Toggle("Pause on sustained stalls",S.PauseOnStalls,v=>S.PauseOnStalls=v));
+                    AddFull(p,Toggle("Skip duplicate output frames",S.SkipDuplicates,v=>S.SkipDuplicates=v));
+                    AddFull(p,Toggle("Sample OpenXR GPU timings this session",S.ProfileXrGpu,v=>S.ProfileXrGpu=v));
+                    AddFull(p,Note("After an automatic pause, lower scale or FPS and click Reconnect above."));
+                }
+            }
+            if(S.IsOpenXr || S.WindowMode || S.Source==CaptureSource.AssettoCorsa || S.Source==CaptureSource.Auto)
+                AddFull(t,Toggle("Pause capture when OUTPUT is minimized",S.PauseMinimized,v=>S.PauseMinimized=v));
             BuildCullingMask(output);
             StudioTheme.Apply(output);
         }
@@ -518,11 +762,6 @@ namespace VRMirrorTools
             resolution.SelectedIndex = Array.IndexOf(ids, S.CspResolution);
             resolution.SelectionChangeCommitted += (_, _) => S.CspResolution = ids[resolution.SelectedIndex];
             AddField(ac, "Render size", resolution);
-            var custom = new CheckBox { Text = "Override game FOV", AutoSize = true, Checked = S.CspCustomFov };
-            AddFull(ac, custom);
-            var fov = Slider(ac, "Camera FOV", 40, 120, S.CspFov, v => $"{v}°", v => S.CspFov = v);
-            fov.Enabled = custom.Checked;
-            custom.CheckedChanged += (_, _) => fov.Enabled = S.CspCustomFov = custom.Checked;
             Slider(ac, "Camera FPS cap", 0, 120, S.CspFrameCap, v => v == 0 ? "Off" : $"{v}", v => S.CspFrameCap = v);
             var lights = new CheckBox { Text = "Use original scene lighting", AutoSize = true, Checked = S.CspSceneLights };
             lights.CheckedChanged += (_, _) => S.CspSceneLights = lights.Checked;
@@ -530,9 +769,9 @@ namespace VRMirrorTools
         }
         void BuildWindow()
         {
-            windows = Choices(); capture = new Button { AutoSize = true, Text = "Start" };
+            windows = Choices();
             var t = Section(camera, "Window capture");
-            windows.Width = 380;
+            windows.Width = 474;
             windows.DropDownWidth = 510;
             windows.DropDown += (a, b) =>
             {
@@ -547,20 +786,10 @@ namespace VRMirrorTools
                     _selection = null;
                     OnCaptureChange?.Invoke(null);
                 }
-                capture.Text = _selection == null ? "Start" : "Stop";
-                capture.Enabled = windows.SelectedItem != null;
+                UpdateAction();
             };
-            capture.Click += (a, b) =>
-            {
-                if (_selection != null) { StopWindow(); return; }
-                if (windows.SelectedItem is not WindowTarget target) return;
-                _selection = target;
-                capture.Text = "Stop";
-                OnCaptureChange?.Invoke(_selection);
-            };
-            capture.Enabled = false;
-            AddFull(t, Row(windows, capture));
-            AddFull(t, Note("Opening the list stops capture. Select a window, then choose Start."));
+            AddFull(t,windows);
+            AddFull(t, Note("Select a window, then click Start capture above. Opening the list stops capture."));
             var zoom = Slider(t, "Zoom", 100, 400, S.WindowZoom, v => $"{v}%", v => S.WindowZoom = v);
             var x = new NumericUpDown { Minimum = -7680, Maximum = 7680, Value = S.WindowX, Width = 78 };
             var y = new NumericUpDown { Minimum = -4320, Maximum = 4320, Value = S.WindowY, Width = 78 };
@@ -577,13 +806,27 @@ namespace VRMirrorTools
             OnCaptureChange?.Invoke(null);
         }
 
+        internal bool UnrealDirectMode { get; private set; } = true;
+        internal string ConnectionMessage { get; private set; }
+        void ConnectUnreal()
+        {
+            if (_selection!=null) { StopWindow(); return; }
+            ConnectionMessage=null;
+            try { _selection=UnrealLive.FindGame(); }
+            catch(Exception ex) { SetState("Error");StatusLabel.Text=ConnectionMessage=ex.Message;return; }
+            UpdateAction();
+            SetState("Connecting");
+            StatusLabel.Text="Connecting to "+_selection;
+            OnCaptureChange?.Invoke(_selection);
+        }
+        internal bool UnrealHud { get; private set; } = true;
         internal void ClearSelection()
         {
-            if (windows == null || windows.IsDisposed) return;
             _selection = null;
+            UpdateAction();
+            if (windows == null || windows.IsDisposed) return;
             windows.Items.Clear();
-            capture.Text = "Start";
-            capture.Enabled = false;
+            UpdateAction();
         }
 
         internal void ShowCaptureError(string message)
@@ -670,9 +913,13 @@ namespace VRMirrorTools
             AddFull(t, chk);
             AddField(t, "Shape", shape);
             AddField(t, "Window sizing", sizing);
-            var size = Slider(t, "Mask size", CullingMaskMath.MinSizePercent, CullingMaskMath.MaxSizePercent,
+            Slider(t, "Mask size", CullingMaskMath.MinSizePercent, CullingMaskMath.MaxSizePercent,
                 S.MaskSizePercent, v => $"{v}%", v => S.MaskSizePercent = v);
-            void Sync() { shape.Enabled = sizing.Enabled = size.Enabled = chk.Checked; }
+            void Sync()
+            {
+                foreach(Control child in t.Controls)
+                    if(t.GetRow(child)>t.GetRow(chk))child.Visible=chk.Checked;
+            }
             chk.CheckedChanged += (a, b) => { S.MaskEnabled = chk.Checked; Sync(); };
             shape.SelectionChangeCommitted += (a, b) => S.MaskShape = shape.SelectedIndex;
             sizing.SelectionChangeCommitted += (a, b) => S.MaskFill = sizing.SelectedIndex == 1;
@@ -708,6 +955,7 @@ namespace VRMirrorTools
             var lab = new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) };
             var tb = new StudioSlider { Minimum = min, Maximum = max, Value = value, TickStyle = TickStyle.None, Width = 260, AutoSize = false, Height = 30 };
             var val = new Label { Text = fmt(value), ForeColor = StudioTheme.Accent, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) };
+            tb.Name = tb.AccessibleName = label;
             tb.ValueChanged += (a, b) => { val.Text = fmt(tb.Value); set(tb.Value); };
             t.Controls.Add(lab, 0, r); t.Controls.Add(tb, 1, r); t.Controls.Add(val, 2, r);
             return tb;

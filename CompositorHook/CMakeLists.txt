@@ -97,3 +97,16 @@ target_compile_definitions(GameHookSmoke PRIVATE
 )
 
 add_subdirectory(openxr)
+
+# Optional UE4SS camera bridge. Keep independent of the SteamVR and OpenXR modules.
+add_library(VmtUnrealBridge SHARED EXCLUDE_FROM_ALL
+    ../unreal/bridge/Direct.cpp
+    ${minhook_SOURCE_DIR}/src/buffer.c
+    ${minhook_SOURCE_DIR}/src/hook.c
+    ${minhook_SOURCE_DIR}/src/trampoline.c
+    ${minhook_SOURCE_DIR}/src/hde/hde64.c)
+target_include_directories(VmtUnrealBridge PRIVATE ${minhook_SOURCE_DIR}/include)
+target_link_libraries(VmtUnrealBridge PRIVATE d3d11)
+add_executable(VmtDirectSmoke EXCLUDE_FROM_ALL ../unreal/bridge/DirectSmoke.cpp)
+target_link_libraries(VmtDirectSmoke PRIVATE d3d11)
+add_dependencies(VmtDirectSmoke VmtUnrealBridge)

@@ -1,4 +1,4 @@
-﻿#include <windows.h>
+#include <windows.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <dxgi.h>
@@ -16,6 +16,7 @@
 
 #include "SharedEyeHeader.h"
 
+#include "CaptureDemand.h"
 namespace
 {
     struct TrackedTexture
@@ -80,6 +81,7 @@ namespace
     HANDLE g_mmfHandle = nullptr;
     SharedEyeHeader* g_mmfView = nullptr;
     std::atomic<uint64_t> g_frameIndex{ 0 };
+    CaptureDemand demand;
     std::atomic<bool> g_running{ true };
     std::atomic<bool> g_active{ false };
     HANDLE g_instanceMutex = nullptr;
@@ -710,7 +712,7 @@ namespace
     // textures bound to this draw as one eye and assign persistent slots.
     void CheckEyeDraw()
     {
-        if (!g_running || !tl_eyePending)
+        if (!g_running || !demand.active() || !tl_eyePending)
             return;
         tl_eyePending = false;
 
@@ -943,6 +945,7 @@ namespace
     void ScanShaderResourceViews(ID3D11DeviceContext* pContext, UINT StartSlot, UINT NumViews,
         ID3D11ShaderResourceView* const* ppShaderResourceViews, const char* tag, bool trackSlots)
     {
+        if (!demand.active()) {tl_eyePending=false; return;}
         if (!g_running || !ppShaderResourceViews || NumViews == 0)
         {
             if (trackSlots && StartSlot < kMaxTrackedSrvSlots)
@@ -1035,7 +1038,7 @@ namespace
     void STDMETHODCALLTYPE Hooked_CopyResource(
         ID3D11DeviceContext* pContext, ID3D11Resource* pDstResource, ID3D11Resource* pSrcResource)
     {
-        if (g_running && pSrcResource)
+        if (g_running && demand.active() && pSrcResource)
         {
             ID3D11Texture2D* tex = nullptr;
             if (SUCCEEDED(pSrcResource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex)
@@ -1051,7 +1054,7 @@ namespace
         ID3D11DeviceContext* pContext, ID3D11Resource* pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, UINT DstZ,
         ID3D11Resource* pSrcResource, UINT SrcSubresource, const D3D11_BOX* pSrcBox)
     {
-        if (g_running && pSrcResource)
+        if (g_running && demand.active() && pSrcResource)
         {
             ID3D11Texture2D* tex = nullptr;
             if (SUCCEEDED(pSrcResource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex)
@@ -1129,6 +1132,7 @@ namespace
 
     DWORD WINAPI InitThread(LPVOID)
     {
+        demand.init(0);
         // Loading VMTHook.dll twice from different paths creates two independent copies in the
         // process. Only one of them may hook D3D11 and own the shared-memory section.
         wchar_t mutexName[64]{};

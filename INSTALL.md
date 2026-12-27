@@ -1,75 +1,52 @@
-# VR Mirror Tools — Build & Hook Installation
+# Install VR Mirror Tools v0.7.0
 
-VR Mirror Tools uses a native x64 hook (`VMTHook.dll`) that attaches to SteamVR's `vrcompositor.exe` to capture raw pre-overlay D3D11 eye textures. Attachment is built into the main application: there is no manual injector step.
+[Open the release assets](https://github.com/NMabel/VR-Center-Capture/releases/tag/v0.7.0). Download **VMT-Windows.zip** for every setup. The other two ZIPs add native cameras to specific games. The GitHub source archives are for developers.
 
----
+## Windows app
 
-## Prerequisites
+1. Use 64-bit Windows 10 version 2004 or newer. Install the **Desktop Runtime 8.0.x** for **Windows x64** from [Microsoft](https://dotnet.microsoft.com/en-us/download/dotnet/8.0).
+2. Extract the entire Windows ZIP into a writable folder you intend to keep. Leave the DLLs and OpenXR folder together. No SDK or compiler is needed for the ZIP.
+3. Open **Start VMT.bat**. Select a source at the top of Controls. The button beside it connects, stops or retries that source. **Alt+S** opens the source list. **Alt+1** through **Alt+4** select visible tabs.
+4. Check **Live** before recording. **Still** means OUTPUT is showing a saved snapshot. Use **Diagnostics** for details and optional statistics. Statistics appear in recordings.
 
-- **Windows 10 2004 or newer (x64)**
-- **.NET 8 SDK**
-- **Visual Studio 2022** with *Desktop development with C++* (or Build Tools for Visual Studio) and **CMake 3.20+**, plus **Git** (CMake fetches MinHook v1.3.3)
+## Upgrading
 
-## OpenXR development
+Close VMT and games using it. Extract the new desktop ZIP into a fresh folder. Keep the old folder until the new setup works. To retain settings, copy only your old `settings.json` while VMT is closed. This can restore automatic attachment settings. Replace any Steam launch option that points at the old folder. Restart SteamVR if it still has an earlier hook loaded.
 
-Include the Windows SDK with x64 fxc.exe for the packing shader. The build uses the bundled Khronos headers. A game supplies its OpenXR loader and uses its installed runtime. No global layer installation is required. See README.md for launching games.
+The v0.6.9 Unreal probe works with this release. For older versions update both the Lua script and bridge together. Existing Assetto Corsa users can keep the v0.5.2 apps.
 
-To test without a headset, close VMT and run these commands from a Visual Studio developer shell with a D3D11 hardware adapter. The test producer emulates downstream OpenXR calls and loads the built DLL. It is excluded from the distribution.
+## SteamVR and window capture
 
-```powershell
-dotnet build VRMirrorTools.csproj -c Release -o bin/xr
-cmake --build CompositorHook/build --config Release --target VMTOpenXRSmoke
-dotnet bin/xr/VRMirrorTools.dll --xr-test .test-output/xr CompositorHook/build/openxr/Release/VMTOpenXRSmoke.exe
-```
+- For a game with its own spectator view, choose **Window capture**, select the visible game window and click **Start capture**. Keep it unminimized. Reopening the list stops capture.
+- For SteamVR, start the runtime and game first. **SteamVR · raw eyes** uses a native compositor hook. **SteamVR · compositor** can include overlays. Check the preview for private information.
+- Only use games and runtimes that allow capture hooks. Avoid protected or anti-cheat sessions. Use an explicit source instead of **Auto** to avoid its game auto-attachment behavior.
 
-For live validation, compare the headset and centered modes in a stereo D3D11 title. Check a nearby object against the background while turning your head. Verify the depth status, stop VMT, then reopen and reconnect. Check raw VR, compositor and CSP separately.
+## OpenXR games
 
-## Build
+1. Choose **OpenXR · centered** or **OpenXR · headset**. VMT needs a compatible 64-bit D3D11 OpenXR game. SteamVR support alone does not establish OpenXR support.
+2. For Steam, open **Camera → Steam launcher → Copy launch option**. Back up the game's existing Steam launch options. Paste the generated line in **Properties → General → Launch Options**. Keep game arguments after `%command%`. Start the game through Steam.
+3. For a standalone game, use **Launch OpenXR game** and select the executable. Launching through VMT enables its layer for that process.
+4. To verify reconstruction, select **Require depth** in centered mode. A black view can mean the game supplies no usable stereo depth. Check **Diagnostics** and the [OpenXR guide](OPENXR.md). Clear the option to allow fallback.
 
-From a normal terminal in the repository root:
+If capture causes stutter or unexpected headset movement, stop capture. Restore your Steam launch options and restart the game to unload the layer.
 
-```bat
-run.bat
-```
+## Assetto Corsa
 
-On the first run, `VRMirrorTools.csproj` builds `VMTHook.dll` through CMake if it is missing, copies it next to `VRMirrorTools.dll`, then launches the app.
+1. With Assetto Corsa closed and Custom Shaders Patch (CSP) installed, drag **VMT-AC-ContentManager.zip** into Content Manager. Verify the install queue includes both apps. If necessary, extract it into the Assetto Corsa root so the two folders are `apps/lua/VRMirrorCenterShot` and `apps/python/VMT_Camera`.
+2. In **Settings → Assetto Corsa → Python Apps**, enable Python apps and **VMT_Camera**. Start a driving session.
+3. In VMT, choose **Assetto Corsa · CSP**. Adjust camera resolution, frame cap and scene lights in Camera. Use Output to override the game FOV.
+4. To disable the camera module at startup, uncheck **VMT_Camera** before the next session. The Windows package includes **AC-Setup.md** for the Lua loader and cockpit lighting.
 
-To build the pieces manually:
+## Unreal Engine
 
-```bat
-cmake -S CompositorHook -B CompositorHook\build -A x64
-cmake --build CompositorHook\build --config Release
-dotnet build VRMirrorTools.csproj -c Release
-```
+This experimental add-on is for permitted offline games. Compatibility depends on the game, renderer and loader. The ZIP does not contain UE4SS. Use a compatible [UE4SS installation](https://github.com/UE4SS-RE/RE-UE4SS/releases) with UEHelpers. Direct GPU sharing requires D3D11 on the same GPU as VMT.
 
-This produces:
+1. Close the game. Merge the **Mods** folder from **VMT-Unreal-Probe-experimental.zip** into the existing UE4SS directory. Check for `Mods/VMTProbe/Scripts/main.lua` and `VmtUnrealBridge.dll` beside it.
+2. Add `VMTProbe : 1` above the built-in keybinds in the existing `Mods/mods.txt`. Preserve all other entries. Start the game and enter a scene. Look for `Connect listener ready` in UE4SS.log.
+3. Run **Start Unreal Output.bat**. Keep one supported game open and click **Connect to Unreal Game**. Adjust FOV, scale and frame cap live in Output. At 100% the camera follows OUTPUT's client size, subject to the allocation limits.
+4. If direct sharing fails, disconnect and uncheck **Direct GPU sharing** before connecting again. This temporarily replaces the desktop mirror. The optional HUD setting changes local widget visibility during capture.
+5. **Disconnect** stops rendering. To remove the probe, exit the game, remove its line from mods.txt and remove only the VMTProbe folder. See the [probe guide](unreal/README.md) for compatibility and troubleshooting.
 
-- `CompositorHook\build\Release\VMTHook.dll`
-- `CompositorHook\build\Release\VMTInjector.exe` (optional manual fallback)
-- `bin\Release\net8.0-windows10.0.19041.0\VRMirrorTools.dll` and a bundled copy of `VMTHook.dll`
+## Help and removal
 
----
-
-## How automatic attachment works
-
-1. Start SteamVR and wait until `vrcompositor.exe` is running.
-2. Launch VR Mirror Tools (`run.bat`) and choose **VR view (raw eyes)**.
-3. For the Assetto Corsa third camera, select **Assetto Corsa (CSP center camera)** instead. See [Lua setup and cockpit sunlight fix](csp/VRMirrorCenterShot/README.md).
-
-Every couple of seconds, while raw eye mode is selected, VR Mirror Tools checks which `vrcompositor.exe` is running and whether `VMTHook.dll` is already loaded in it. If not, it loads the DLL directly via `CreateRemoteThread`/`LoadLibraryW` — no external process and no terminal window. If SteamVR restarts, the new compositor PID is detected and the hook is attached again automatically.
-
-Do **not** copy `VMTHook.dll` into a game's folder or replace a game's `openvr_api.dll`. The hook only touches `vrcompositor.exe`, outside the game's anti-cheat boundary.
-
----
-
-## Troubleshooting
-
-- **Same GPU adapter:** `vrcompositor.exe` and VR Mirror Tools should run on the same GPU. VR Mirror Tools selects the adapter reported by OpenVR automatically.
-- **Elevation:** If SteamVR runs elevated (as administrator), run VR Mirror Tools at the same elevation, otherwise Windows blocks opening the compositor process.
-- **Manual fallback:** If automatic attachment fails, run `CompositorHook\build\Release\VMTInjector.exe` (same user/elevation as SteamVR). It prints `[OK] Hook loaded into vrcompositor.exe`.
-- **Logs:** `%TEMP%\VMTHook.log` shows hook activity; `%TEMP%\VRMirrorTools.log` shows app status.
-- **Eye swap / resolution threshold:** In `CompositorHook\src\dllmain.cpp`, `IsCandidateEyeDesc` filters for `Width >= 800 && Height >= 800` to skip small notification/UI textures. If left/right eyes appear swapped in a specific game, swap `g_eyeTex[0]` and `g_eyeTex[1]` or toggle the source eye in the app.
-
-## Portable settings
-
-`settings.json` is stored next to the application (`AppContext.BaseDirectory`), not in `%AppData%`. Move the app folder to keep your settings portable.
+Check the status line and **Diagnostics** before sharing a report. Review logs for private data. The desktop log is `%TEMP%/VRMirrorTools.log`. Remove any Steam launch option first, close the apps, then delete the extracted VMT folder. Remove game add-ons separately.

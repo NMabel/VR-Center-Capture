@@ -15,6 +15,7 @@ namespace VRMirrorTools
     internal sealed class WindowTarget
     {
         internal readonly IntPtr Handle;
+        internal uint ProcessId => _process;
         readonly uint _process, _thread;
         readonly string _title, _class;
         [ThreadStatic] static StringBuilder _classBuffer;

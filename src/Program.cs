@@ -20,6 +20,12 @@ namespace VRMirrorTools
         static OutputForm _out;
         static ControlForm _ctl;
         static Renderer _r;
+        static readonly ReconstructionLab lab=new();
+        static long sampleUntil;
+        static string sampleStatus="";
+        static readonly UnrealShotSource unreal=new();
+        static UnrealLive live;
+        static string unrealError;
         static WindowCapture _window;
         static float? _roll;
         static int _captureGeneration;
@@ -27,6 +33,9 @@ namespace VRMirrorTools
         static readonly VrSource _vr = new VrSource();
         static readonly GameEyeSource _game = new GameEyeSource();
         static readonly CspControl _cameraControl = new CspControl();
+        static readonly LegacyDemand _demand = new();
+        static int slowDraws;
+        static bool wasMinimized;
         static readonly OpenXrSource _xr = new();
         static readonly CspShotSource _cspShot = new CspShotSource();
         static readonly PoseSmoother _smooth = new PoseSmoother();
@@ -52,8 +61,25 @@ namespace VRMirrorTools
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if(args.Length>0 && args[0]=="--unreal-visuals"){UnrealVisualsForm.Open();return 0;}
+            if(args.Length>0 && args[0]=="--unreal-check") return UnrealFrameCheck.Run(args);
+            if(args.Length>0 && args[0]=="--lab") {
+                bool interactive=args.Length==1;
+                try {
+                    using var picker=new OpenFileDialog {Filter="Reconstruction sample|sample.json",InitialDirectory=LabDirectory};
+                    if(interactive && picker.ShowDialog()!=DialogResult.OK)return 0;
+                    string path=ReconstructionLab.Replay(interactive?picker.FileName:args[1]);
+                    if(interactive)Process.Start(new ProcessStartInfo(path){UseShellExecute=true});
+                    Console.WriteLine(path);
+                    return 0;
+                } catch(Exception ex) {
+                    if(interactive)MessageBox.Show(ex.Message,"Reconstruction lab");
+                    Console.Error.WriteLine(ex);
+                    return 1;
+                }
+            }
             if (args.Length == 3 && args[0] == "--xr-test") return OpenXrTests.Run(args[1],args[2]);
-            if (args.Length > 0 && args[0] is "--launch-openxr" or "--steam-openxr") return OpenXrLauncher.Run(args);
+            if (args.Length > 0 && args[0] is "--launch-openxr" or "--steam-openxr" or "--steam-openxr-hmd") return OpenXrLauncher.Run(args);
             Application.SetUnhandledExceptionMode(args.Length > 0 && args[0] == "--ui-test"
                 ? UnhandledExceptionMode.ThrowException : UnhandledExceptionMode.CatchException);
             Application.ThreadException += (a, b) =>
@@ -73,6 +99,7 @@ namespace VRMirrorTools
 
             timeBeginPeriod(1);              // accurate Sleep() for frame pacing
             _s = Settings.Load();
+            if(Array.IndexOf(args,"--unreal")>=0)_s.SwitchCamera(CaptureSource.Unreal);
             // test hook: --shot <file.png> [--mode N]  => save a frame after a few seconds and exit
             for (int i = 0; i < args.Length; i++)
             {
@@ -103,6 +130,11 @@ namespace VRMirrorTools
             _out.ClientSize = new System.Drawing.Size(_s.OutputWidth, _s.OutputHeight);
             if (_s.Borderless) _out.Borderless = true;
             _ctl = new ControlForm(_s, _out);
+            _ctl.OnLab=()=>{
+                if(lab.Busy || sampleUntil!=0)return;
+                sampleUntil=Environment.TickCount64+3000;
+                _ctl.LabStatus.Text="Waiting for fresh centered Color…";
+            };
             _ctl.OnResetSmoothing = () => _smooth.Reset();
             _ctl.OnReacquireMirror = () =>
             {
@@ -150,13 +182,18 @@ namespace VRMirrorTools
             Application.Run(_ctl);
 
             Application.Idle -= OnIdle;
+            unreal.Dispose();
+            live?.Dispose();
+            _demand.Dispose();
             _cameraControl.Dispose();
             if (_shotPath == null && _compareDir == null) _s.Save();
             _window?.Dispose();
             _game.Dispose();
             _xr.Dispose();
             _vr.Shutdown();
+            lab.Dispose();
             _r?.Dispose();
+            lab.FinishWriting();
             return 0;
         }
 
@@ -271,6 +308,7 @@ namespace VRMirrorTools
             _xr.Dispose();
             _vr.ReleaseMirror();
             _game.Dispose();
+            lab.Dispose();
             _r?.Dispose();
             _r = null;
             var cs = _out.ClientSize;
@@ -303,7 +341,9 @@ namespace VRMirrorTools
             var previous = _window;
             _window = null;
             PresentBlack();
+            live?.Dispose();live=null;
             previous?.Dispose();
+            unreal.Dispose();
             _r?.ReleaseSourceCopies();
             _xr.Dispose();
             _vr.Shutdown();
@@ -323,10 +363,16 @@ namespace VRMirrorTools
                 MessageBox.Show(_ctl, "Could not save the source. Check the selected source before streaming next time.",
                     "VR Mirror Tools", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            if (!_s.WindowMode || target == null) return;
+            if ((!_s.WindowMode && _s.Source!=CaptureSource.Unreal) || target == null) return;
             try
             {
-                _window = new WindowCapture(_r.Device, target);
+                if(_s.Source!=CaptureSource.Unreal || !_ctl.UnrealDirectMode)
+                    _window = new WindowCapture(_r.Device, target);
+                if(_s.Source==CaptureSource.Unreal)
+                {
+                    unrealError=null;
+                    live=new UnrealLive(_ctl.UnrealHud,_s,target,_ctl.UnrealDirectMode);
+                }
             }
             catch (Exception ex) { WindowFailed(ex); }
         }
@@ -334,6 +380,7 @@ namespace VRMirrorTools
         static void WindowFailed(Exception ex)
         {
             Log("Window capture stopped: " + ex.Message);
+            if (_s.Source==CaptureSource.Unreal) unrealError=ex.Message;
             StopCapture();
             if (_ctl.IsDisposed) return;
             _ctl.ClearSelection();
@@ -377,7 +424,7 @@ namespace VRMirrorTools
                 _roll = PoseSmoother.MeasureRollDeg(submitted.Head.Q);
                 dp.OutputCamera = dp.GameWarp ? CameraMath.GameOutputCamera(submitted, smoothHead, _s)
                     : CameraMath.OutputCamera(submitted, smoothHead, _s);
-                if (!dp.GameWarp)
+                if (!dp.GameWarp && dp.XrDirect==0)
                 {
                     if (_s.SourceEye == 0) { dp.HaveR = false; dp.SrvR = null; }
                     else { dp.HaveL = false; dp.SrvL = null; }
@@ -527,12 +574,36 @@ namespace VRMirrorTools
             while (!_out.IsDisposed && !PeekMessage(out _, IntPtr.Zero, 0, 0, 0)) Tick();
         }
 
+        static string LabDirectory=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),"VRMirrorTools","Lab");
         static void Tick()
         {
+            if(lab.Busy)lab.Poll(_r?.Device);
+            if(sampleStatus!=lab.Status) _ctl.LabStatus.Text=sampleStatus=lab.Status;
+            if(sampleUntil!=0 && Environment.TickCount64>sampleUntil) {
+                sampleUntil=0;
+                _ctl.LabStatus.Text="No fresh stereo depth. Select OpenXR centered view and Color.";
+            }
             double now = _clock.Elapsed.TotalSeconds;
-            _cameraControl.Update(now, _s, _debugCompositorOnly);
-            if (!_s.WindowMode && (_out.WindowState == FormWindowState.Minimized || _out.ClientSize.Width < 4))
+            var outputSize=_out.ClientSize;
+            bool minimized=_out.WindowState==FormWindowState.Minimized || _out.ClientSize.Width<4;
+            bool pause=minimized && _s.PauseMinimized;
+            _cameraControl.Update(now,_s,_debugCompositorOnly || pause);
+            bool auto=_s.Source==CaptureSource.Auto && !_debugCompositorOnly;
+            _demand.Update(!pause && !_debugCompositorOnly && (_s.Source==CaptureSource.RawEyes ||
+                (auto && _s.RawEyeHookMode && !_cspShotWasConnected && !_game.HasTextures)),
+                !pause && auto && !_cspShotWasConnected);
+            if(pause && !wasMinimized && _s.IsOpenXr) {
+                if(!_xr.Blocked)_xr.Dispose();
+                _r?.ReleaseSourceCopies();
+                _smooth.Reset();
+            }
+            wasMinimized=pause;
+            if(minimized && live!=null){StopCapture();_ctl.ClearSelection();unrealError=null;}
+            if (pause || (minimized && !_s.WindowMode && !_s.IsOpenXr))
             {
+                _ctl.SetState(_s.Source==CaptureSource.Unreal?"Idle":"Paused");
+                _ctl.StatusLabel.Text=_s.Source==CaptureSource.Unreal?"OUTPUT minimized. Restore and connect again.":"OUTPUT minimized";
+                _ctl.Metrics="";
                 Thread.Sleep(50);
                 return;
             }
@@ -542,7 +613,15 @@ namespace VRMirrorTools
             bool have;
             try
             {
-                if (_s.WindowMode)
+                if(live?.Direct!=null)
+                    have=live.Direct.Poll(_r.Device,dp,live.Ready(outputSize.Width,outputSize.Height));
+                else if(live!=null){
+                    dp.Window=_window.Poll(out dp.WindowWidth,out dp.WindowHeight);
+                    have=live.Ready(outputSize.Width,outputSize.Height) && dp.Window!=null;
+                    if(!have)dp.Window=null;
+                }
+                else if (_s.Source==CaptureSource.Unreal) have=unreal.Poll(_r.Device,dp);
+                else if (_s.WindowMode)
                 {
                     if (_window != null) dp.Window = _window.Poll(out dp.WindowWidth, out dp.WindowHeight);
                     have = dp.Window != null;
@@ -551,7 +630,7 @@ namespace VRMirrorTools
             }
             catch (Exception ex)
             {
-                if (_s.WindowMode) WindowFailed(ex);
+                if (_s.WindowMode || live!=null) WindowFailed(ex);
                 else
                 {
                     Log("Mirror failed: " + ex.Message);
@@ -570,7 +649,29 @@ namespace VRMirrorTools
 
             try
             {
-                if (!_r.Draw(dp, have)) throw new InvalidOperationException("The graphics device was lost.");
+                bool xrMode=_s.IsOpenXr && !_debugCompositorOnly;
+                bool duplicate=xrMode && have && !_xr.Changed && _s.SkipDuplicates && _r.ShotPath==null;
+                if(!duplicate) {
+                    long start=Stopwatch.GetTimestamp();
+                    if(sampleUntil!=0 && xrMode && have && _xr.Changed && dp.OpenXrDepth && _s.XrView==XrPreview.Color) {
+                        sampleUntil=0;
+                        sampleStatus="";
+                        string path=Path.Combine(LabDirectory,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+                        _r.SampleFrame=output=>lab.Begin(_r.Device,dp,_xr,output,path);
+                    }
+                    try {
+                        if (!_r.Draw(dp, have)) throw new InvalidOperationException("The graphics device was lost.");
+                    } finally { _r.SampleFrame=null; }
+                    if(xrMode && have && _s.PauseOnStalls && _xr.Changed) {
+                        slowDraws=Stopwatch.GetElapsedTime(start).TotalMilliseconds>65 ? slowDraws+1:0;
+                        if(slowDraws>=3) {
+                            _xr.Block("Capture paused · slow output · Reconnect to retry");
+                            _r.ReleaseSourceCopies();
+                            slowDraws=0;
+                        }
+                    } else slowDraws=0;
+                    _fpsN++;
+                }
             }
             catch (Exception ex)
             {
@@ -580,7 +681,7 @@ namespace VRMirrorTools
             }
 
             // frame pacing: never render faster than the cap (saves GPU for the VR game; also stops spinning when occluded)
-            double interval = 1.0 / Math.Max(10, _s.OutputFpsCap);
+            double interval = live!=null ? 1.0/Math.Max(10,live.Cap) : _s.Source==CaptureSource.Unreal ? 0.1 : 1.0 / Math.Max(10, _s.OutputFpsCap);
             while (_clock.Elapsed.TotalSeconds - _lastFrame < interval - 0.0008) Thread.Sleep(1);
             _lastFrame = _clock.Elapsed.TotalSeconds;
 
@@ -591,7 +692,6 @@ namespace VRMirrorTools
                 if (_shotPath != null) { Application.Exit(); return; }
             }
 
-            _fpsN++;
             if (now - _fpsT >= 1.0) { _fps = _fpsN / (now - _fpsT); _fpsN = 0; _fpsT = now; }
 
             if (_perf && now - _perfT > 2) { _perfT = now; Log($"perf mode={_s.EyeMixMode} vsync={_s.VSync}: {_fps:0.0} fps ({1000.0 / Math.Max(_fps, 1):0.00} ms/frame)"); }
@@ -605,13 +705,43 @@ namespace VRMirrorTools
                 string gpu = _r.GpuMs > 0 ? $"VMT GPU {_r.GpuMs:0.00} ms" : "VMT GPU —";
                 string camera = dp.CspShot && _cspShot.CameraFps > 0 ? $"Camera {_cspShot.CameraFps:0.#} fps   ·   " : "";
                 string metrics = $"{camera}Output {_fps:0.#} fps   ·   {gpu}";
-                _ctl.Metrics = metrics;
-                _r.OverlayText = _ctl.ShowOverlay && have ? metrics : null;
-                _ctl.Details = _r.AdapterName + (_cameraControl.Error != null ? "\r\n" + _cameraControl.Error : "");
+                bool paused=_s.IsOpenXr && (_s.CapturePaused || _xr.Blocked);
+                bool unrealMode=_s.Source==CaptureSource.Unreal;
+                bool idle=unrealMode && live==null;
+                _ctl.SetState(paused ? "Paused" :
+                    idle && (_ctl.ConnectionMessage!=null || unrealError!=null) ? "Error" :
+                    idle && have ? "Still" :
+                    idle || (_s.WindowMode && _window==null) ? "Idle" :
+                    have ? "Live" : live!=null ? "Connecting" : "Waiting");
+                _ctl.Metrics = have && !idle && !paused ? metrics : "";
+                _r.OverlayText=null;
+                if (_ctl.ShowOverlay && have)
+                {
+                    string sizes=$"OUTPUT {outputSize.Width}×{outputSize.Height}";
+                    if(live!=null && outputSize.Width>0)
+                    {
+                        int w=live.Direct!=null ? dp.WindowWidth : live.CameraWidth;
+                        int h=live.Direct!=null ? dp.WindowHeight : live.CameraHeight;
+                        double percent=100.0*w/outputSize.Width;
+                        sizes+=$"   ·   Camera {w}×{h} ({percent:0.#}%)";
+                    }
+                    _r.OverlayText=sizes+"\n"+metrics;
+                }
+                _ctl.Details = _r.AdapterName + ((_s.Source==CaptureSource.AssettoCorsa || auto) && _cameraControl.Error != null ? "\r\n" + _cameraControl.Error : "");
+                if (_s.Source==CaptureSource.Unreal) {
+                    if(live!=null){
+                        _ctl.StatusLabel.Text=live.Status;
+                        _ctl.ReadoutLabel.Text=live.Direct!=null ? $"Shared GPU texture · frame {live.Direct.Published}" : "GPU window capture · Disconnect to stop";
+                        return;
+                    }
+                    _ctl.StatusLabel.Text=_ctl.ConnectionMessage ?? unrealError ?? (have ? "Saved snapshot · connect for live video" : "Ready to connect to a running game.");
+                    _ctl.ReadoutLabel.Text=unreal.Status;
+                    return;
+                }
                 if (_s.WindowMode)
                 {
                     _ctl.StatusLabel.Text = have ? $"Windows Graphics Capture   {dp.WindowWidth} × {dp.WindowHeight}"
-                        : _window == null ? "Output black. Select a window below." : "Waiting for frames...";
+                        : _window == null ? "Select a window to start capture." : "Waiting for frames...";
                     _ctl.ReadoutLabel.Text = "";
                     return;
                 }
@@ -625,13 +755,15 @@ namespace VRMirrorTools
                 }
                 if (_s.IsOpenXr && !_debugCompositorOnly)
                 {
-                    _ctl.StatusLabel.Text = _xr.Status;
-                    _ctl.XrInfo = _xr.Diagnostics();
+                    _ctl.StatusLabel.Text = _s.CapturePaused ? "OpenXR capture paused" : _xr.Status;
+                    if(_s.XrForward && _r.ForwardError!=null)
+                        _ctl.StatusLabel.Text="Using inverse · "+_r.ForwardError;
+                    _ctl.XrInfo = _xr.Diagnostics()+"\n"+_xr.Performance()+$"\nPresent {_r.PresentMs:F2} ms"+"\n"+OpenXrLauncher.LastLaunch(_xr.LaunchId);
                     _ctl.ReadoutLabel.Text = have ? $"Pose lag {_smooth.DeviationDeg:0.0} degrees" : "";
                     return;
                 }
                 string status = _vr.HasMirror && !have
-                    ? "Waiting for tracking or the selected eye. Try Reconnect capture in Diagnostics."
+                    ? "Waiting for tracking or the selected eye. Click Reconnect above."
                     : _vr.Status;
                 if (status != _lastStatus) { _lastStatus = status; Log(status); }
                 float nearZ = _s.GameNearZ > 0 ? _s.GameNearZ : _game.Near;

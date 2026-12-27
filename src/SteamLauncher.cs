@@ -10,7 +10,7 @@ namespace VRMirrorTools
         {
             using var dialog = new Form {
                 Text = "Launch through Steam", StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(540, 410), MinimumSize = new Size(560, 450),
+                ClientSize = new Size(540, 510), MinimumSize = new Size(560, 450),
                 AutoScaleMode = AutoScaleMode.Dpi, Font = owner.Font,
                 BackColor = StudioTheme.Canvas, ForeColor = StudioTheme.Text
             };
@@ -51,8 +51,14 @@ namespace VRMirrorTools
                 OpenXrLauncher.LaunchSteam(value);
             };
             var row = new FlowLayoutPanel { AutoSize = true };
-            row.Controls.AddRange(new Control[] { id, launch });
+            var provider = new CheckBox { AutoSize=true, Text="Force OpenXR flags" };
+            provider.CheckedChanged += (_,_) => command.Text=provider.Checked
+                ? OpenXrLauncher.SteamOptions.Replace("--steam-openxr ", "--steam-openxr-hmd ")
+                : OpenXrLauncher.SteamOptions;
+            row.Controls.AddRange(new Control[] { id, provider, launch });
             panel.Controls.Add(row);
+            Note("Only force flags for games supporting -vr -hmd=OpenXR. Copy the updated command into Steam launch options.");
+
             Note("Restore your original launch options before moving or deleting VMT. Only use this with games that allow API layers.");
             StudioTheme.Apply(panel);
             dialog.ShowDialog(owner);

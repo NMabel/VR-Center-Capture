@@ -44,6 +44,22 @@ namespace VRMirrorTools
             catch (SharpDX.SharpDXException) { unavailable = true; Milliseconds = 0; }
         }
 
+        internal void RequestSample() => next=0;
+        internal double Collect(DeviceContext ctx) {
+            if(!pending)return 0;
+            ctx.Flush();
+            long until=Environment.TickCount64+2000;
+            do {
+                if(ctx.GetData(period,AsynchronousFlags.DoNotFlush,out QueryDataTimestampDisjoint info) &&
+                    ctx.GetData(start,AsynchronousFlags.DoNotFlush,out long a) &&
+                    ctx.GetData(end,AsynchronousFlags.DoNotFlush,out long b)) {
+                    pending=false;
+                    return !info.Disjoint && info.Frequency>0 && b>a ? (b-a)*1000.0/info.Frequency : 0;
+                }
+                System.Threading.Thread.Sleep(1);
+            } while(Environment.TickCount64<until);
+            return 0;
+        }
         public void Dispose() { end?.Dispose(); start?.Dispose(); period?.Dispose(); }
     }
 }

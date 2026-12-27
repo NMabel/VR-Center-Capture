@@ -94,11 +94,59 @@ namespace VRMirrorTools
 
     internal sealed class StudioSlider : TrackBar
     {
+        bool dragging;
+        int notifiedValue;
+        int RailStart => Math.Max(8, LogicalToDeviceUnits(10));
+        int RailLength => Math.Max(1, ClientSize.Width - 2 * RailStart);
+
+        void SetFromPointer(nint point)
+        {
+            int x = unchecked((short)point); // signed when dragging outside the control
+            double fraction = Math.Clamp((x - RailStart) / (double)RailLength, 0, 1);
+            Value = (int)Math.Round(Minimum + fraction * (Maximum - Minimum));
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture) dragging = false;
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // The native trackbar's hit targets differ from the owner-painted rail.
+            // Handle only left dragging here. Keep native wheel and keyboard input.
+            const int move = 0x200, down = 0x201, up = 0x202, doubleClick = 0x203;
+            switch (m.Msg)
+            {
+                case down or doubleClick when Enabled:
+                    Focus();
+                    Capture = true;
+                    dragging = Capture;
+                    SetFromPointer(m.LParam);
+                    return;
+                case move when dragging:
+                    if ((m.WParam & 1) != 0 && Enabled) SetFromPointer(m.LParam);
+                    else Capture = false;
+                    return;
+                case up when dragging:
+                    dragging = false;
+                    Capture = false;
+                    if (Enabled) SetFromPointer(m.LParam);
+                    return;
+            }
+            base.WndProc(ref m);
+            // Native keyboard/wheel changes can move the thumb without a
+            // reflected scroll notification in the nested settings panels.
+            if (m.Msg is 0x100 or 0x101 or 0x20A && !IsDisposed && Value != notifiedValue)
+                OnValueChanged(EventArgs.Empty);
+        }
+
         public StudioSlider()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
-            ValueChanged += (_, _) => Invalidate();
+            ValueChanged += (_, _) => { notifiedValue = Value; Invalidate(); };
             GotFocus += (_, _) => Invalidate();
             LostFocus += (_, _) => Invalidate();
             EnabledChanged += (_, _) => Invalidate();
@@ -108,13 +156,13 @@ namespace VRMirrorTools
         {
             var g = e.Graphics;
             g.Clear(BackColor);
-            int pad = Math.Max(8, LogicalToDeviceUnits(10));
+            int pad = RailStart;
             int radius = LogicalToDeviceUnits(6);
             int y = Height / 2;
-            int x = pad + (Width - 2 * pad) * (Value - Minimum) / Math.Max(1, Maximum - Minimum);
+            int x = pad + (int)Math.Round(RailLength * (double)(Value - Minimum) / Math.Max(1, Maximum - Minimum));
             using var rail = new SolidBrush(Enabled ? StudioTheme.Line : StudioTheme.Field);
             using var active = new SolidBrush(Enabled ? StudioTheme.Accent : StudioTheme.Line);
-            g.FillRectangle(rail, pad, y - 2, Width - 2 * pad, 4);
+            g.FillRectangle(rail, pad, y - 2, RailLength, 4);
             g.FillRectangle(active, pad, y - 2, x - pad, 4);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.FillEllipse(active, x - radius, y - radius, radius * 2, radius * 2);
@@ -128,8 +176,17 @@ namespace VRMirrorTools
 
     internal sealed class StudioTabs : TabControl
     {
+        public void FitTabs()
+        {
+            // ItemSize triggers native layout. Never set it from OnResize.
+            var size=new Size((TabCount==3?186:139)*DeviceDpi/96,42*DeviceDpi/96);
+            if(ItemSize!=size)ItemSize=size;
+            Invalidate();
+        }
+
         public StudioTabs()
         {
+            SizeMode=TabSizeMode.Fixed;
             SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         }
@@ -149,11 +206,16 @@ namespace VRMirrorTools
             {
                 var bounds = GetTabRect(i);
                 bool active = i == SelectedIndex;
+                if(active)
+                {
+                    using var fill=new SolidBrush(StudioTheme.Selected);
+                    g.FillRectangle(fill,Rectangle.Inflate(bounds,-3,-4));
+                }
                 TextRenderer.DrawText(g, TabPages[i].Text, Font, bounds,
                     active ? StudioTheme.Accent : StudioTheme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 if (!active) continue;
-                g.FillRectangle(marker, bounds.X + 8, bounds.Bottom - 3, bounds.Width - 16, 2);
+                g.FillRectangle(marker, bounds.X+3,bounds.Bottom-5,bounds.Width-6,2);
                 if (Focused && ShowFocusCues)
                     ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(bounds, -4, -4), StudioTheme.Text, StudioTheme.Canvas);
             }

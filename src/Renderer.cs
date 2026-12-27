@@ -15,6 +15,8 @@ namespace VRMirrorTools
 {
     public class DrawParams
     {
+        internal int LabView;
+        internal bool HudDiagnostic;
         public Pose OutputCamera;               // virtual centre camera, tracking space (possibly smoothed)
         public HmdFrame Frame;                  // raw eye poses / intrinsics
         public Settings S;
@@ -29,6 +31,9 @@ namespace VRMirrorTools
         public bool CspLcsAware;
 
         // ---- Tier 2 GPU depth warp (game eye color + real scene depth) ----
+        public long XrRevision;
+        public int XrDirect;
+        public bool XrRight;
         public bool GameWarp, OpenXrDepth, XrWireframe;
         public ShaderResourceView DepthL, DepthR;
         public bool DepthDoubleWide, DepthReversedZ;
@@ -47,7 +52,7 @@ namespace VRMirrorTools
     /// Eye images are copied into mip-mapped textures (less shimmer when the output is smaller than the source).
     /// Because the virtual camera pose is separate from the real head pose, pose smoothing = warping the view.
     /// </summary>
-    public class Renderer : IDisposable
+    public partial class Renderer : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)]
         struct CB
@@ -232,9 +237,7 @@ float3 mulAffineT(float4 r0, float4 r1, float4 r2, float3 v) {
                 r0.z * v.x + r1.z * v.y + r2.z * v.z);
 }
 
-// Bilinear depth sample at a continuous eye-image coordinate (u,v in 0..1).
-// Continuous sampling keeps the reprojection iteration from stalling on the
-// source pixel grid (which otherwise leaves whole output rows unsolved).
+// Nearest depth sample at a continuous eye-image coordinate (u,v in 0..1).
 float sampleDepthUV(int eye, float u, float v) {
   // Nearest depth keeps foreground/background depths from blending into fake
   // in-between surfaces along silhouettes. The iteration coordinates stay
@@ -269,6 +272,9 @@ bool warpEye(int eye, float3 rayOut, float4 intr, float4 r0, float4 r1, float4 r
   float srcPxPerOutX = (srcW / (intr.y - intr.x)) / (outW / (2.0 * tanH));
   float srcPxPerOutY = (srcH / (intr.z + intr.w)) / (outH / (2.0 * tanV));
 
+#ifdef OPENXR_METRES
+  float2 previous = float2(-100,-100);
+#endif
   for (int it = 0; it < 32; ++it) {
     if (fx < 0.0 || fx > srcW || fy < 0.0 || fy > srcH) return false;
     float u = clamp(fx / srcW, 0.0, 1.0);
@@ -298,16 +304,36 @@ bool warpEye(int eye, float3 rayOut, float4 intr, float4 r0, float4 r1, float4 r
       float2 sampUV = float2(u, v) +
         float2(ex * srcPxPerOutX, ey * srcPxPerOutY) / float2(srcW, srcH);
       sampUV = clamp(sampUV, float2(0.0, 0.0), float2(1.0, 1.0));
+#ifdef OPENXR_METRES
+      // Packed alpha carries metres. When the bilinear footprint straddles
+      // a silhouette, use the exact texel that solved the depth projection.
+      float4 filtered = eye == 0 ? texL.SampleLevel(samp, sampUV, 0)
+                                 : texR.SampleLevel(samp, sampUV, 0);
+      colorOut = filtered.rgb;
+      if (abs(filtered.a - d) > 0.03 * d) {
+        int3 at = int3(min(int2(fx,fy), int2(srcW,srcH)-1),0);
+        colorOut = eye == 0 ? texL.Load(at).rgb : texR.Load(at).rgb;
+      }
+#else
       colorOut = (eye == 0 ? texL.SampleLevel(samp, sampUV, 0).rgb
                            : texR.SampleLevel(samp, sampUV, 0).rgb);
+#endif
       return true;
     }
     // Output-pixel error -> output tangent error -> eye source pixels.
     float dtx = ex * (2.0 * tanH / outW);
     float dty = -ey * (2.0 * tanV / outH);
     float3 dE = mulAffineT(r0, r1, r2, float3(dtx, dty, 0.0));
+#ifdef OPENXR_METRES
+    float2 current = float2(fx,fy);
+#endif
     fx += dE.x / (intr.y - intr.x) * srcW;
     fy += -dE.y / (intr.z + intr.w) * srcH;
+#ifdef OPENXR_METRES
+    // Stop bouncing between near and far surfaces at an occlusion.
+    if (all(abs(float2(fx,fy)-previous)<0.001)) return false;
+    previous = current;
+#endif
   }
   return false;
 }
@@ -321,16 +347,62 @@ bool warpPixel(float2 targetPx, out float3 col, out float depth) {
 
   float d; float3 c;
   // De-stereo: both eyes are reprojected into the same centred mono camera.
-  // Use the primary (right) eye so overlapping geometry and head-locked UI stay
-  // one consistent image instead of mixing two slightly different eye copies;
-  // the left eye only fills pixels the primary eye cannot provide.
+  // Slot 1 is primary. The other eye fills gaps.
   if (Warp2.y > 1.5 && warpEye(1, rayOut, IntrR, WarpR0, WarpR1, WarpR2, targetPx, d, c)) {
-    col = c; depth = d; return true;
+    col = c; depth = d;
+#ifdef OPENXR_METRES
+    // Prefer the visible foreground on strong disagreements. Keep the
+    // selected eye for near-equal surfaces, text and specular differences.
+    [branch] if (Flags.x > 0.5 && Warp2.y > 0.5) {
+      float other; float3 alternate;
+      if (warpEye(0, rayOut, IntrL, WarpL0, WarpL1, WarpL2, targetPx, other, alternate)
+          && other < d * 0.90 && d-other > 0.02) {
+        col = alternate; depth = other;
+      }
+    }
+#endif
+    return true;
   }
   if (Warp2.y > 0.5 && warpEye(0, rayOut, IntrL, WarpL0, WarpL1, WarpL2, targetPx, d, c)) {
     col = c; depth = d; return true;
   }
   return false;
+}
+
+float4 XrImage(VSOut i) : SV_Target {
+  float2 uv=(i.uv-0.5)*View.xy+0.5;
+  if (any(uv<0) || any(uv>=1)) return float4(0,0,0,1);
+  float4 pixel=texL.Load(int3(int2(uv*Warp0.xy),0));
+  if (View.z<1.5) return float4(View.w>0 ? encodeSrgb(pixel.rgb) : pixel.rgb,1);
+  float grey=View.z<2.5 ? saturate(pixel.a) : saturate(1-log10(max(pixel.a,0.1)*10)/3);
+  return float4(grey,grey,grey,1);
+}
+
+// Offline-only entry point, compiled separately from live capture.
+float4 PSLab(VSOut i) : SV_Target {
+    float2 ndc=float2(i.uv.x*2-1,1-i.uv.y*2);
+    if(insideMask(ndc)<0.5)return float4(0,0,0,1);
+    float3 ray=float3(ndc*View.xy,-1);
+    float dl,dr; float3 c;
+    bool l=warpEye(0,ray,IntrL,WarpL0,WarpL1,WarpL2,i.uv*Warp0.zw,dl,c);
+    bool r=warpEye(1,ray,IntrR,WarpR0,WarpR1,WarpR2,i.uv*Warp0.zw,dr,c);
+    bool mismatch=l && r && abs(dl-dr)>max(0.02,0.1*max(dl,dr));
+    if(Flags.w<1.5) {
+      if(mismatch)return float4(1,0,0,1);
+      if(l && r)return float4(0,1,0,1);
+      return (l||r)?float4(1,1,0,1):float4(0,0,0,1);
+    }
+    bool useLeft=l && (!r || (Flags.x>0.5 && mismatch && dl<dr));
+    if(Flags.w<2.5) {
+      if(!l && !r)return float4(0,0,0,1);
+      return (useLeft!=(Mix.x>0.5))?float4(0,1,0,1):float4(1,0,0,1);
+    }
+    float z=useLeft?dl:dr;
+    float gradient=0;
+    float adj; float3 unused;
+    if(warpPixel(i.uv*Warp0.zw+float2(1,0),unused,adj))gradient=abs(z-adj);
+    if(warpPixel(i.uv*Warp0.zw+float2(0,1),unused,adj))gradient=max(gradient,abs(z-adj));
+    return (l||r) && gradient>max(0.02,0.1*z)?float4(1,1,1,1):float4(0,0,0,1);
 }
 
 float4 PSWarp(VSOut i) : SV_Target {
@@ -375,6 +447,45 @@ float4 PSWarp(VSOut i) : SV_Target {
     bool l = warpEye(0, ray, IntrL, WarpL0, WarpL1, WarpL2, targetPx, dd, cc);
     return float4(r ? 1.0 : 0.0, l ? 1.0 : 0.0, 0.0, 1.0);
   }
+#ifdef OPENXR_METRES
+  float3 rgb=0;
+  int count=View.w>0.5 ? 1 : 4;
+  int hits=0;
+  [loop] for(int j=0;j<count;j++) {
+    float2 offset=count==1 ? float2(0,0) : float2((j&1)?0.25:-0.25,(j&2)?0.25:-0.25);
+    float3 c; float z;
+    if(warpPixel(targetPx+offset,c,z)) { rgb+=c; hits++; }
+  }
+  if(hits>0) rgb/=hits;
+  else {
+    // Bound search cost and require valid pixels on both sides of the gap.
+    float2 radius=clamp(ceil(Warp0.zw/Warp0.xy),1,3);
+    int attempts=Flags.x>0.5 ? 6 : 2;
+    [loop] for(int k=0;k<attempts;k++) {
+      float2 delta=(k&1) ? float2(0,radius.y) : float2(radius.x,0);
+      if(k>=2) delta*=k<4 ? 2 : 3;
+      if(any(targetPx-delta<0) || any(targetPx+delta>=Warp0.zw)) continue;
+      float3 a,b; float da,db;
+      if(!warpPixel(targetPx-delta,a,da)) continue;
+      if(!warpPixel(targetPx+delta,b,db)) continue;
+      rgb=da>db*1.1 ? a : db>da*1.1 ? b : (a+b)*0.5;
+      break;
+    }
+  }
+  // Rotation-only patch for baked-in overlays. Slot 1 is the preferred eye.
+  [branch] if(Flags.y>0) {
+    float2 p=abs(i.uv-float2(0.5,Flags.z))*2/Flags.y;
+    float weight=1-smoothstep(0.8,1,max(p.x,p.y));
+    float3 ray=mulAffineT(WarpR0,WarpR1,WarpR2,float3(ndc*View.xy,-1));
+    if(weight>0 && ray.z<0) {
+      float2 t=ray.xy/-ray.z;
+      float2 uv=float2((t.x-IntrR.x)/(IntrR.y-IntrR.x),(IntrR.z-t.y)/(IntrR.z+IntrR.w));
+      if(all(uv>=0) && all(uv<1) && sampleDepthUV(1,uv.x,uv.y)>0)
+        rgb=lerp(rgb,texR.SampleLevel(samp,uv,0).rgb,weight);
+    }
+  }
+  return float4(encodeSrgb(rgb),1);
+#else
   // 2x2 supersampling removes shimmering and broken thin geometry (wipers,
   // pillars, text) that single-centre sampling produces when downscaling.
   float3 sum = float3(0, 0, 0);
@@ -419,6 +530,7 @@ float4 PSWarp(VSOut i) : SV_Target {
   }
   if (Warp2.x > 0.5) col = encodeSrgb(col);
   return float4(col, 1);
+#endif
 }
 
 ";
@@ -432,6 +544,8 @@ float4 PSWarp(VSOut i) : SV_Target {
         readonly StatsOverlay overlay = new();
         internal string OverlayText { get; set; }
         readonly GpuTimer timer = new();
+        public double PresentMs {get;private set;}
+        long cachedLeft,cachedRight;
         public double GpuMs => timer.Milliseconds;
         float crop = 1;
         long lastCrop;
@@ -440,7 +554,7 @@ float4 PSWarp(VSOut i) : SV_Target {
         SwapChain1 _swap;
         RenderTargetView _rtv;
         VertexShader _vs;
-        PixelShader _psFinal, _psWindow, _psCspShot, _psWarp, _psOpenXr;
+        PixelShader _psFinal, _psWindow, _psCspShot, _psWarp, _psOpenXr, _psXrImage, _psLab;
         D3D11Buffer _cb;
         SamplerState _samp;
         RasterizerState _rasterDefault, _rasterScissor;
@@ -591,18 +705,28 @@ float4 PSWarp(VSOut i) : SV_Target {
         internal static bool VerifyShaders(out string error)
         {
             error = "";
-            foreach (var (entry, profile) in new[] { ("VS", "vs_5_0"), ("PS", "ps_5_0"), ("WindowPS", "ps_5_0"), ("CspShotPS", "ps_5_0"), ("PSWarp", "ps_5_0") })
+            foreach (var (entry, profile) in new[] { ("VS", "vs_5_0"), ("PS", "ps_5_0"), ("WindowPS", "ps_5_0"), ("CspShotPS", "ps_5_0"), ("PSWarp", "ps_5_0"), ("XrImage","ps_5_0") })
             {
-                var r = ShaderBytecode.Compile(Hlsl, entry, profile);
+                using var r = ShaderBytecode.Compile(Hlsl, entry, profile);
                 if (r.HasErrors) { error = entry + ": " + r.Message; return false; }
             }
+            using var xr=ShaderBytecode.Compile("#define OPENXR_METRES 1\n"+Hlsl,"PSWarp","ps_5_0");
+            using var diag=ShaderBytecode.Compile("#define OPENXR_METRES 1\n"+Hlsl,"PSLab","ps_5_0");
+            if(diag.HasErrors) { error=diag.Message;return false; }
+            foreach(var entry in new[]{"Project","MatchHud","ResolveForward"}) {
+                using var check=ShaderBytecode.Compile("#define OPENXR_METRES 1\n"+Hlsl+ForwardCode,entry,entry=="ResolveForward"?"ps_5_0":"cs_5_0");
+                if(check.HasErrors){error=check.Message;return false;}
+            }
+            if(xr.HasErrors) { error="OpenXR PSWarp: "+xr.Message; return false; }
             return true;
         }
 
         /// <summary>Copies the current eye texture into our own mip-mapped texture and regenerates mips.</summary>
-        ShaderResourceView UpdateMip(MipCopy m, ShaderResourceView src)
+        ShaderResourceView UpdateMip(MipCopy m, ShaderResourceView src,long revision,ref long cached)
         {
             if (src == null) return null;
+            if(revision!=0 && revision==cached && m.Srv!=null)return m.Srv;
+            cached=0;
             string stage = "query";
             int sw = 0, sh = 0;
             Format resFmt = Format.Unknown, srvFmt = Format.Unknown;
@@ -636,6 +760,7 @@ float4 PSWarp(VSOut i) : SV_Target {
                 }
                 stage = "mips";
                 _ctx.GenerateMips(m.Srv);
+                cached=revision;
                 return m.Srv;
             }
             catch (SharpDXException ex)
@@ -690,14 +815,14 @@ float4 PSWarp(VSOut i) : SV_Target {
                 bool canDraw = haveSource && d != null && (!mask.Enabled || !mask.IsEmpty);
 
                 // Even a stale eye texture must never appear in window mode.
-                if (canDraw && d.S.WindowMode)
+                if (canDraw && (d.S.WindowMode || d.S.Source==CaptureSource.Unreal))
                 {
                     if (d.Window != null && d.WindowWidth > 0 && d.WindowHeight > 0)
                     {
                         _psWindow ??= new PixelShader(_dev, Compile("WindowPS", "ps_5_0"));
-                        float scale = MathF.Min((float)_w / d.WindowWidth, (float)_h / d.WindowHeight) * d.S.WindowZoom / 100f;
+                        float scale = MathF.Min((float)_w / d.WindowWidth, (float)_h / d.WindowHeight) * (d.S.WindowMode ? d.S.WindowZoom / 100f : 1f);
                         float w = d.WindowWidth * scale, h = d.WindowHeight * scale;
-                        var cb = new CB { View = new Vector4(_w / w, _h / h, d.S.WindowX / w, -d.S.WindowY / h) };
+                        var cb = new CB { View = new Vector4(_w / w, _h / h, d.S.WindowMode ? d.S.WindowX / w : 0, d.S.WindowMode ? -d.S.WindowY / h : 0) };
                         FillMask(ref cb, mask);
                         PrepareMask(mask);
                         _ctx.UpdateSubresource(ref cb, _cb);
@@ -729,6 +854,18 @@ float4 PSWarp(VSOut i) : SV_Target {
                     try { Fullscreen(_psCspShot, _rtv, _w, _h); }
                     finally { _ctx.PixelShader.SetShaderResource(0, null); }
                 }
+                else if (canDraw && d.XrDirect!=0)
+                {
+                    _psXrImage ??= new PixelShader(_dev,Compile("XrImage","ps_5_0"));
+                    float scale=MathF.Min((float)_w/d.SrcWidth,(float)_h/d.SrcHeight);
+                    var cb=new CB { View=new Vector4(_w/(scale*d.SrcWidth),_h/(scale*d.SrcHeight),d.XrDirect,d.SrcSrgb?1:0),
+                        Warp0=new Vector4(d.SrcWidth,d.SrcHeight,0,0) };
+                    _ctx.UpdateSubresource(ref cb,_cb);
+                    _ctx.PixelShader.SetConstantBuffer(0,_cb);
+                    _ctx.PixelShader.SetShaderResource(0,d.XrRight ? d.SrvR : d.SrvL);
+                    try { Fullscreen(_psXrImage,_rtv,_w,_h); }
+                    finally { _ctx.PixelShader.SetShaderResource(0,null); }
+                }
                 else if (canDraw && d.GameWarp && d.SrvL != null && d.SrvR != null &&
                          d.DepthL != null && d.DepthR != null && d.SrcWidth > 0 && d.SrcHeight > 0)
                 {
@@ -744,11 +881,23 @@ float4 PSWarp(VSOut i) : SV_Target {
                     float tanV = tanH * _h / _w;
 
                     var cb = new CB();
+                    // Keep the same physical eye primary in centered and fallback modes.
+                    // Diagnostics retain the original left/right coverage labels.
+                    bool leftFirst=d.OpenXrDepth && d.S.SourceEye==0 && !d.DebugWarpMask;
+                    if(leftFirst) (mL,mR)=(mR,mL);
                     RowsOf(mL, out cb.WarpL0, out cb.WarpL1, out cb.WarpL2);
                     RowsOf(mR, out cb.WarpR0, out cb.WarpR1, out cb.WarpR2);
                     cb.IntrL = Intr(d.Frame.IntrL);
                     cb.IntrR = Intr(d.Frame.IntrR);
+                    if(leftFirst) (cb.IntrL,cb.IntrR)=(cb.IntrR,cb.IntrL);
                     cb.View = new Vector4(tanH, tanV, 0, 0);
+                    if(d.OpenXrDepth) {
+                        cb.View.W=d.S.FastWarp?1:0;
+                        cb.Flags=new Vector4(d.S.XrCompareDepth?1:0,d.S.XrHud?d.S.XrHudSize/100f:0,d.S.XrHudY/100f,d.LabView);
+                        cb.Mix.X=leftFirst?1:0;
+                        cb.Mix.Y=d.S.XrAutoHud && !d.S.XrHud ? 1:0;
+                        cb.Mix.Z=d.HudDiagnostic?1:0;
+                    }
                     cb.Warp0 = new Vector4(d.SrcWidth, d.SrcHeight, _w, _h);
                     cb.Warp1 = new Vector4(d.NearZ, d.FarZ, d.DepthReversedZ ? 1f : 0f, d.DepthDoubleWide ? 1f : 0f);
                     cb.Warp2 = new Vector4(d.SrcSrgb ? 1f : 0f, d.EyeMask, d.XrWireframe ? 2f : d.DebugDepth ? 1f : 0f, d.DebugWarpMask ? 1f : 0f);
@@ -758,14 +907,22 @@ float4 PSWarp(VSOut i) : SV_Target {
                     _ctx.PixelShader.SetSampler(0, _samp);
 
                     PrepareMask(mask);
-                    _ctx.PixelShader.SetShaderResource(0, d.SrvL);
-                    _ctx.PixelShader.SetShaderResource(1, d.SrvR);
-                    _ctx.PixelShader.SetShaderResource(2, d.DepthL);
-                    _ctx.PixelShader.SetShaderResource(3, d.DepthR);
+                    _ctx.PixelShader.SetShaderResource(0, leftFirst ? d.SrvR : d.SrvL);
+                    _ctx.PixelShader.SetShaderResource(1, leftFirst ? d.SrvL : d.SrvR);
+                    _ctx.PixelShader.SetShaderResource(2, leftFirst ? d.DepthR : d.DepthL);
+                    _ctx.PixelShader.SetShaderResource(3, leftFirst ? d.DepthL : d.DepthR);
                     try
                     {
-                        if (d.OpenXrDepth) _psOpenXr ??= new PixelShader(_dev, Compile("PSWarp", "ps_5_0", true));
-                        Fullscreen(d.OpenXrDepth ? _psOpenXr : _psWarp, _rtv, _w, _h);
+                        bool forward=d.OpenXrDepth && d.S.XrForward && !d.XrWireframe && d.LabView==0;
+                        if(forward && ForwardError==null) {
+                            try { DrawForward(d,leftFirst); }
+                            catch(Exception e) { ForwardError=e.Message; DropForward(); }
+                        }
+                        if(!forward || ForwardError!=null) {
+                            if(d.LabView>0) _psLab ??= new PixelShader(_dev,Compile("PSLab","ps_5_0",true));
+                            else if (d.OpenXrDepth) _psOpenXr ??= new PixelShader(_dev, Compile("PSWarp", "ps_5_0", true));
+                            Fullscreen(d.LabView>0 ? _psLab : d.OpenXrDepth ? _psOpenXr : _psWarp, _rtv, _w, _h);
+                        }
                     }
                     finally
                     {
@@ -779,9 +936,9 @@ float4 PSWarp(VSOut i) : SV_Target {
                 {
                     var s = d.S;
                     stage = "copy-left";
-                    var srvL = UpdateMip(_mipL, d.SrvL);
+                    var srvL = UpdateMip(_mipL, d.SrvL,d.XrRevision,ref cachedLeft);
                     stage = "copy-right";
-                    var srvR = UpdateMip(_mipR, d.SrvR);
+                    var srvR = UpdateMip(_mipR, d.SrvR,d.XrRevision,ref cachedRight);
                     var mm = _mipL.Tex != null && d.SrvL != null ? _mipL : _mipR;
 
                     // eye camera (raw) <- output camera:  T_k = E_k^-1 * O
@@ -839,6 +996,11 @@ float4 PSWarp(VSOut i) : SV_Target {
                     overlay.Draw(_ctx,target,OverlayText,_w,_h);
                 }
                 timer.End(_ctx);
+                if(SampleFrame!=null) {
+                    var action=SampleFrame; SampleFrame=null;
+                    using var output=_swap.GetBackBuffer<Texture2D>(0);
+                    action(output);
+                }
                 if (ShotPath != null)
                 {
                     stage = "screenshot";
@@ -846,7 +1008,9 @@ float4 PSWarp(VSOut i) : SV_Target {
                     ShotPath = null;
                 }
                 stage = "present";
+                long beforePresent=System.Diagnostics.Stopwatch.GetTimestamp();
                 var r = _swap.Present(d != null && d.S.VSync ? 1 : 0, PresentFlags.None);
+                PresentMs=System.Diagnostics.Stopwatch.GetElapsedTime(beforePresent).TotalMilliseconds;
                 return !r.Failure;
             }
             catch (SharpDXException ex)
@@ -861,6 +1025,21 @@ float4 PSWarp(VSOut i) : SV_Target {
             finally { timer.End(_ctx); }
         }
 
+        internal Action<Texture2D> SampleFrame;
+        internal double? Benchmark(DrawParams dp)
+        {
+            // Offline only. Screenshot readback and Present are outside the timed section.
+            var values=new System.Collections.Generic.List<double>();
+            for(int i=0;i<5;i++) {
+                timer.RequestSample();
+                if(!Draw(dp,true))throw new InvalidOperationException("Lab draw failed");
+                double ms=timer.Collect(_ctx);
+                if(ms<=0)return null;
+                values.Add(ms);
+            }
+            values.Sort();
+            return values[2];
+        }
         public string ShotPath;            // set by caller; Draw() saves the frame to this path just before Present
         public string ShotResult;          // "ok" or error text after a shot was attempted
         public string LastErrorStage { get; private set; } = "";
@@ -939,10 +1118,11 @@ float4 PSWarp(VSOut i) : SV_Target {
         }
 
         /// <summary>Drop cached copies of compositor textures (call when the mirror is released/reacquired).</summary>
-        public void ReleaseSourceCopies() { _mipL.Dispose(); _mipR.Dispose(); }
+        public void ReleaseSourceCopies() { DropForward();ForwardError=null; _mipL.Dispose(); _mipR.Dispose(); }
 
         public void Dispose()
         {
+            project?.Dispose();match?.Dispose();resolve?.Dispose();
             timer.Dispose();
             try { _ctx?.ClearState(); } catch { }
             ReleaseSourceCopies();
@@ -951,7 +1131,9 @@ float4 PSWarp(VSOut i) : SV_Target {
             _psWindow?.Dispose();
             _psCspShot?.Dispose();
             _psWarp?.Dispose();
+            _psLab?.Dispose();
             _psOpenXr?.Dispose();
+            _psXrImage?.Dispose();
             _psFinal?.Dispose(); _vs?.Dispose();
             _rtv?.Dispose(); _swap?.Dispose(); _ctx?.Dispose(); _dev?.Dispose();
         }

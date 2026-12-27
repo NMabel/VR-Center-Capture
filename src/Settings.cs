@@ -14,8 +14,8 @@ namespace VRMirrorTools
         public const int CenterCamera = 4; // one eye only, re-aimed to a centred straight-ahead camera and shifted toward the centre
     }
 
-    public enum XrPreview { Color, Depth, Wireframe }
-    public enum CaptureSource { Auto, Window, AssettoCorsa, RawEyes, Compositor, OpenXrEyes, OpenXrCenter }
+    public enum XrPreview { Color, Depth, Wireframe, LeftColor, RightColor, LeftRaw, RightRaw, LeftLinear, RightLinear, Coverage }
+    public enum CaptureSource { Auto, Window, AssettoCorsa, RawEyes, Compositor, OpenXrEyes, OpenXrCenter, Unreal }
 
     public partial class Settings
     {
@@ -95,12 +95,38 @@ namespace VRMirrorTools
         public bool CspCustomFov { get; set; }
         public int CspFov { get; set; } = 90;
         public int CspResolution { get; set; }
-        public int CspFrameCap { get; set; }
+        public int CspFrameCap { get; set; } = 30;
         public bool CspSceneLights { get; set; } = true;
         [JsonIgnore] public bool IsOpenXr => Source is CaptureSource.OpenXrEyes or CaptureSource.OpenXrCenter;
+        public int UnrealFov { get; set; } = 90;
+        public int UnrealScale { get; set; } = 100;
+        public int CaptureScale { get; set; } = 50;
+        public int CaptureFps { get; set; } = 30;
+        public int CaptureBudgetMiB { get; set; } = 0;
+        public bool ProtectHeadset { get; set; } = true;
+        public bool SkipBusy { get; set; } = true;
+        public bool PauseOnStalls { get; set; } = true;
+        public bool PauseMinimized { get; set; } = true;
+        public bool SkipDuplicates { get; set; } = true;
+        [JsonIgnore] public bool ProfileXrGpu { get; set; }
+        public bool XrForward { get; set; }
+        public bool XrAutoHud { get; set; }
+        public bool XrVisibilityMask { get; set; } = true;
+        public bool XrCompareDepth { get; set; }
+        public bool XrHud { get; set; }
+        public int XrHudSize { get; set; } = 24;
+        public int XrHudY { get; set; } = 50;
+        [JsonIgnore] public int XrQuality {
+            get => !FastWarp ? 2 : XrCompareDepth ? 1 : 0;
+            set { FastWarp=value!=2; XrCompareDepth=value!=0; }
+        }
+        public bool FastWarp { get; set; } = true;
+        [JsonIgnore] public bool CapturePaused { get; set; }
         public bool RequireXrDepth { get; set; }
         public uint SteamAppId { get; set; }
         [JsonIgnore] public bool ForceXrFallback { get; set; }
+        [JsonIgnore] public bool XrManualDepth { get; set; }
+        [JsonIgnore] public int XrNearMm { get; set; } = 100;
         [JsonIgnore] public XrPreview XrView { get; set; }
         public CaptureSource Source { get; set; }
         // Preserve the legacy settings key for existing window capture profiles.
@@ -143,6 +169,14 @@ namespace VRMirrorTools
             using var doc = JsonDocument.Parse(json);
             s.CspFov = Math.Clamp(s.CspFov, 40, 120);
             if ((uint)s.CspResolution >= CspControl.Sizes.Length) s.CspResolution = 0;
+            s.XrHudSize=Math.Clamp(s.XrHudSize,5,80);
+            s.XrHudY=Math.Clamp(s.XrHudY,0,100);
+            if(!s.FastWarp) s.XrCompareDepth=true;
+            s.UnrealFov=Math.Clamp(s.UnrealFov,50,140);
+            s.UnrealScale=Math.Clamp(s.UnrealScale,25,200);
+            s.CaptureScale=Math.Clamp(s.CaptureScale,25,100);
+            s.CaptureFps=Math.Clamp(s.CaptureFps,5,120);
+            s.CaptureBudgetMiB=Math.Clamp(s.CaptureBudgetMiB,0,4096);
             s.CspFrameCap = Math.Clamp(s.CspFrameCap, 0, 120);
             if (!Enum.IsDefined(s.Source)) s.Source = CaptureSource.Window;
             // Older versions had a single shared nudge. Keep it for every source.

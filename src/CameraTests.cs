@@ -17,6 +17,25 @@ namespace VRMirrorTools
                 ok = false;
             }
 
+            Check(UnrealLive.ScaledSize(1280,720,100)==(1280,720) &&
+                UnrealLive.ScaledSize(2560,1080,100)==(2560,1080) &&
+                UnrealLive.ScaledSize(2560,1080,50)==(1280,540) &&
+                UnrealLive.ScaledSize(1280,720,200)==(2560,1440) &&
+                UnrealLive.ScaledSize(8192,8192,200)==(4096,4096) &&
+                UnrealLive.ScaledSize(1001,777,75)==(751,583),"Unreal client scaling");
+
+            foreach (var flags in new[]{"-nohmd -vr -hmd=OpenXR","-vr -hmd=SteamVR -vr -hmd=OpenXR","-vr -hmd=SteamVR-vr -hmd=OpenXR"})
+                Check(string.Join(" ",OpenXrLauncher.Normalize(true,("-keep "+flags).Split(' '),out _))=="-keep -vr -hmd=OpenXR","Provider "+flags);
+            Check(string.Join(" ",OpenXrLauncher.Normalize(false,new[]{"-usehmd","-custom","-option"},out _))=="-usehmd -custom -option","Custom flags");
+            var xrPreset=new Settings { CaptureScale=35, CaptureFps=24 };
+            foreach(int preset in new[]{0,1,2,0}) {
+                xrPreset.XrQuality=preset;
+                Check(xrPreset.FastWarp==(preset!=2) && xrPreset.XrCompareDepth==(preset!=0) &&
+                    xrPreset.XrQuality==preset && xrPreset.CaptureScale==35 && xrPreset.CaptureFps==24 &&
+                    xrPreset.ProtectHeadset && xrPreset.SkipBusy && xrPreset.PauseOnStalls,"XR quality controls");
+            }
+            Check((OpenXrSource.Options(xrPreset,true)&32768)!=0 &&
+                (OpenXrSource.Options(xrPreset,false)&32768)==0,"Centered mask isolation");
             Check(OpenXrSource.LayoutOk, "OpenXR frame layout");
             var eye = new OpenXrSource.Eye { Orientation=Quaternion.Identity, Position=new Vector3(1,2,3),
                 Left=-0.9f, Right=0.7f, Down=-0.6f, Up=0.8f };

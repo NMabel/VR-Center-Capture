@@ -27,6 +27,7 @@
 
 #include "SharedGameHeader.h"
 
+#include "CaptureDemand.h"
 namespace
 {
     using Clock = std::chrono::steady_clock;
@@ -99,6 +100,7 @@ namespace
     std::unordered_map<uint64_t, PairInfo> g_pairs;
     std::unordered_set<uint64_t> g_loggedCopyKeys;
     std::chrono::steady_clock::time_point g_startTime;
+    CaptureDemand demand;
     std::atomic<bool> g_running{ true };
     std::atomic<bool> g_active{ false };
     std::atomic<uint32_t> g_seqCount{ 0 };
@@ -1410,7 +1412,7 @@ namespace
         orig(ctx, numViews, rtvs, dsv);
         tl_internal = false;
 
-        if (g_running)
+        if (g_running && demand.active())
             UpdateBinding(ctx, color, color ? &cm : nullptr, rtvFmt, depth, depth ? &dm : nullptr, dsvFmt);
         else
         {
@@ -1450,7 +1452,7 @@ namespace
         orig(ctx, numRtv, rtvs, dsv, uavStart, numUav, uavs, initialCounts);
         tl_internal = false;
 
-        if (g_running)
+        if (g_running && demand.active())
             UpdateBinding(ctx, color, color ? &cm : nullptr, rtvFmt, depth, depth ? &dm : nullptr, dsvFmt);
         else
         {
@@ -1466,7 +1468,7 @@ namespace
         if (!orig)
             return;
 
-        if (g_running && dsv && !tl_internal)
+        if (g_running && demand.active() && dsv && !tl_internal)
         {
             TexMeta meta{};
             ID3D11Texture2D* tex = ViewTexture(dsv, &meta);
@@ -1522,7 +1524,7 @@ namespace
         const FnClearView orig = g_clearView.Resolve(reinterpret_cast<ID3D11DeviceContext*>(ctx), 132);
         if (!orig)
             return;
-        if (g_running && view && !tl_internal && color)
+        if (g_running && demand.active() && view && !tl_internal && color)
         {
             ID3D11DepthStencilView* dsv = nullptr;
             if (SUCCEEDED(view->QueryInterface(__uuidof(ID3D11DepthStencilView), reinterpret_cast<void**>(&dsv))) && dsv)
@@ -1558,7 +1560,7 @@ namespace
         const FnClearState orig = g_clearState.Resolve(ctx, 110);
         if (!orig)
             return;
-        if (g_running)
+        if (g_running && demand.active())
         {
             ID3D11Texture2D* oldColor = nullptr;
             ID3D11Texture2D* oldDepth = nullptr;
@@ -1632,7 +1634,7 @@ namespace
         const FnCopyResource orig = g_copyResource.Resolve(ctx, 47);
         if (!orig)
             return;
-        if (g_running && !tl_internal && src && dst)
+        if (g_running && demand.active() && !tl_internal && src && dst)
         {
             TexMeta sm{}, dm{};
             ID3D11Texture2D* sd = nullptr;
@@ -1662,7 +1664,7 @@ namespace
         const FnCopySubresourceRegion orig = g_copySubresourceRegion.Resolve(ctx, 46);
         if (!orig)
             return;
-        if (g_running && !tl_internal && src && dst)
+        if (g_running && demand.active() && !tl_internal && src && dst)
         {
             TexMeta sm{}, dm{};
             ID3D11Texture2D* sd = nullptr;
@@ -1703,7 +1705,7 @@ namespace
         const FnResolveSubresource orig = g_resolveSubresource.Resolve(ctx, 57);
         if (!orig)
             return;
-        if (g_running && !tl_internal && src && dst)
+        if (g_running && demand.active() && !tl_internal && src && dst)
         {
             TexMeta sm{}, dm{};
             ID3D11Texture2D* sd = nullptr;
@@ -1773,7 +1775,7 @@ namespace
         tl_internal = true;
         HRESULT hr = orig(ctx, res, sub, mapType, mapFlags, mapped);
         tl_internal = prevInternal;
-        if (SUCCEEDED(hr) && g_running && !prevInternal && mapped && mapped->pData)
+        if (SUCCEEDED(hr) && g_running && demand.active() && !prevInternal && mapped && mapped->pData)
             TrackMappedBuffer(res, sub, mapped->pData);
         return hr;
     }
@@ -1782,7 +1784,7 @@ namespace
     {
         const FnUnmap orig = g_unmap.Resolve(ctx, 15);
         if (!orig) return;
-        if (g_running && !tl_internal)
+        if (g_running && demand.active() && !tl_internal)
         {
             for (int i = 0; i < tl_mapCount; ++i)
             {
@@ -1807,7 +1809,7 @@ namespace
     {
         const FnUpdateSubresource orig = g_updateSubresource.Resolve(ctx, 48);
         if (!orig) return;
-        if (g_running && !tl_internal && res && data && sub == 0 && g_haveCapture.load(std::memory_order_relaxed))
+        if (g_running && demand.active() && !tl_internal && res && data && sub == 0 && g_haveCapture.load(std::memory_order_relaxed))
         {
             ID3D11Buffer* buf = nullptr;
             if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Buffer), reinterpret_cast<void**>(&buf))) && buf)
@@ -1959,6 +1961,7 @@ namespace
 
     DWORD WINAPI InitThread(LPVOID)
     {
+        demand.init(1);
         wchar_t mutexName[64]{};
         swprintf_s(mutexName, L"Local\\VMT_GameHook_Instance_%u", GetCurrentProcessId());
         g_instanceMutex = CreateMutexW(nullptr, TRUE, mutexName);

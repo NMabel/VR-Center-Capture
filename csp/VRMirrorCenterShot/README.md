@@ -19,7 +19,7 @@ To disable even the loader, use the CSP activation script below.
 
 Extract **VMT-Windows.zip** separately into a writable folder. Install the
 .NET 8 Desktop Runtime for Windows x64. Run **Start VMT.bat** and select
-**Assetto Corsa (CSP center camera)**. Auto also enables the camera and can
+**Assetto Corsa · CSP**. Auto also enables the camera and can
 attempt game hook attachment when no CSP feed is available. Use the AC
 source for CSP-only capture. Neither ZIP changes your Smart Shadows profile.
 
@@ -89,7 +89,7 @@ through `Local\VMT_CSPShot_v2`.
 `VRMirrorTools` in **Auto** reads that handle read-only and prefers the mono shot over the
 stereo eye-capture path while CSP is publishing fresh frames; if the CSP app
 stops or the shared shot becomes stale, the existing eye-capture path is used.
-**Assetto Corsa (CSP center camera)** waits for fresh frames with a black output.
+**Assetto Corsa · CSP** waits for fresh frames with a black output.
 **VR view (raw eyes)** and **OpenVR compositor (with overlays)** ignore the shot.
 The compositor presents the shot without the preview gamma/white-point
 transform. The earlier experimental approximation was removed because it was

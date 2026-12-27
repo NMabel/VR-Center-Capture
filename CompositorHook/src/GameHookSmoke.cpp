@@ -1,3 +1,4 @@
+#include "CaptureDemand.h"
 // Local smoke test for GameCaptureHook.dll. Loads the hook in-process, creates a
 // real D3D11 device with a large render target + depth target, and exercises the
 // hooked context paths (immediate + deferred) without any game process.
@@ -200,6 +201,7 @@ int wmain(int argc, wchar_t** argv)
 
     // Keep the smoke test's capture channel separate from a live game's
     // Local\VMT_GameCapture so it never clobbers a running session.
+    if(!SetEnvironmentVariableW(L"VMT_TEST_DEMAND",L"1")) return 2;
     SetEnvironmentVariableW(L"VMT_GAME_CAPTURE_MMF", L"Local\\VMT_GameCapture_Smoke");
     const wchar_t* dll = argc > 1 ? argv[1] : L"GameCaptureHook.dll";
     HMODULE mod = LoadLibraryW(dll);
@@ -211,6 +213,13 @@ int wmain(int argc, wchar_t** argv)
     // The hook initializes its dummy devices/hooks on a worker thread; wait
     // until it reports ready (typically ~1-2.5s).
     Sleep(2500);
+    CaptureDemand lease;
+    lease.init(1);
+    if(!lease.words || lease.active()) return 2;
+    lease.words[1]=DWORD(GetTickCount64())-2000;
+    if(lease.active()) return 2;
+    lease.words[1]=DWORD(GetTickCount64());
+    if(!lease.active()) return 2;
 
     const UINT W = 1024, H = 1024;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -333,6 +342,7 @@ int wmain(int argc, wchar_t** argv)
                 ctx->CopySubresourceRegion(submit[i], 0, 0, 0, 0, eyeColor[i], 0, nullptr);
         }
         ctx->Flush();
+        lease.words[1]=DWORD(GetTickCount64());
         Sleep(80);
 
         // The mirror app opens capture handles on its own device; use a second

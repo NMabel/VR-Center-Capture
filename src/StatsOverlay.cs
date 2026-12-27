@@ -10,7 +10,7 @@ namespace VRMirrorTools
     // so the opt-in diagnostics survive Present, recording and screenshots.
     internal sealed class StatsOverlay
     {
-        const int Width = 450, Height = 30;
+        const int Width = 450, Height = 50;
         readonly byte[] pixels = new byte[Width * Height * 4];
         string last;
         public void Draw(DeviceContext context, Texture2D target, string text, int width, int height)
